@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# pkgi — информация о пакете: установлен ли, откуда, как поставить/удалить
+# Использование: ./pkgi.sh <имя>
+set -uo pipefail
+
+if [[ $# -lt 1 ]]; then
+    echo "Использование: $0 <имя-программы-или-пакета>"
+    exit 1
+fi
+
+NAME="$1"
+FOUND=0
+LIMIT=5
+
+hr() { printf '%s\n' "────────────────────────────────────────"; }
+
+# Формат: SOURCE|STATUS|ID|VERSION|INSTALL_CMD|REMOVE_CMD
+# STATUS: installed | available | similar
+
+# --- APT: только точное ---
+apt_exact() {
+    if dpkg-query -W -f='${Status}' "$NAME" 2>/dev/null | grep -q "install ok installed"; then
+        local ver; ver=$(dpkg-query -W -f='${Version}' "$NAME" 2>/dev/null)
+        echo "APT|installed|$NAME|$ver|sudo apt install $NAME|sudo apt remove $NAME"
+        return
+    fi
+    if apt-cache show "$NAME" >/dev/null 2>&1; then
+        local ver; ver=$(apt-cache policy "$NAME" 2>/dev/null | awk '/Candidate:/ {print $2}')
+        echo "APT|available|$NAME|$ver|sudo apt install $NAME|-"
+    fi
+}
+
+# --- APT: поиск по подстроке ---
+apt_similar() {
+    [[ ${#NAME} -lt 3 ]] && return
+    local matches
+    matches=$(apt-cache pkgnames 2>/dev/null | grep -i "$NAME" | grep -vx "$NAME" | head -"$LIMIT")
+    while IFS= read -r pkg; do
+        [[ -z "$pkg" ]] && continue
+        local ver; ver=$(apt-cache policy "$pkg" 2>/dev/null | awk '/Candidate:/ {print $2}')
+        echo "APT|similar|$pkg|$ver|sudo apt install $pkg|-"
+    done <<< "$matches"
+}
+
+# --- Snap: только точное ---
+snap_exact() {
+    command -v snap >/dev/null 2>&1 || return
+    if snap list 2>/dev/null | awk 'NR>1 {print $1}' | grep -qx "$NAME"; then
+        local ver; ver=$(snap list "$NAME" 2>/dev/null | awk 'NR==2 {print $2}')
+        echo "SNAP|installed|$NAME|$ver|sudo snap install $NAME|sudo snap remove $NAME"
+        return
+    fi
+    if snap find "$NAME" 2>/dev/null | awk 'NR>1 {print $1}' | grep -qx "$NAME"; then
+        local ver; ver=$(snap find "$NAME" 2>/dev/null | awk -v n="$NAME" 'NR>1 && $1==n {print $2; exit}')
+        echo "SNAP|available|$NAME|$ver|sudo snap install $NAME|-"
+    fi
+}
+
+# --- Snap: поиск по подстроке ---
+snap_similar() {
+    command -v snap >/dev/null 2>&1 || return
+    [[ ${#NAME} -lt 3 ]] && return
+    local found
+    found=$(snap find "$NAME" 2>/dev/null | awk 'NR>1 {print $1, $2}' | grep -v "^$NAME " | head -"$LIMIT")
+    while read -r pkg ver; do
+        [[ -z "$pkg" ]] && continue
+        echo "SNAP|similar|$pkg|$ver|sudo snap install $pkg|-"
+    done <<< "$found"
+}
+
+# --- Flatpak: только точное (ID или последний сегмент) ---
+flatpak_exact() {
+    command -v flatpak >/dev/null 2>&1 || return
+    local installed
+    installed=$(flatpak list --app --columns=application,version 2>/dev/null \
+        | awk -F'\t' -v n="$NAME" '
+            tolower($1) == tolower(n) || tolower($1) ~ ("\\." tolower(n) "$")
+        ')
+    if [[ -n "$installed" ]]; then
+        while IFS=$'\t' read -r app ver; do
+            echo "FLATPAK|installed|$app|$ver|flatpak install $app|flatpak uninstall $app"
+        done <<< "$installed"
+        return
+    fi
+    # доступные: только если последний сегмент ID совпадает точно
+    local available
+    available=$(flatpak search "$NAME" --columns=application,version 2>/dev/null \
+        | awk -F'\t' -v n="$NAME" '
+            tolower($1) == tolower(n) || tolower($1) ~ ("\\." tolower(n) "$")
+        ')
+    while IFS=$'\t' read -r app ver; do
+        [[ -z "$app" ]] && continue
+        echo "FLATPAK|available|$app|$ver|flatpak install $app|-"
+    done <<< "$available"
+}
+
+# --- Flatpak: поиск по подстроке ---
+flatpak_similar() {
+    command -v flatpak >/dev/null 2>&1 || return
+    [[ ${#NAME} -lt 3 ]] && return
+    local available
+    available=$(flatpak search "$NAME" --columns=application,version 2>/dev/null \
+        | awk -F'\t' -v n="$NAME" '
+            tolower($1) ~ tolower(n) &&
+            tolower($1) != tolower(n) &&
+            tolower($1) !~ ("\\." tolower(n) "$")
+        ' | head -"$LIMIT")
+    while IFS=$'\t' read -r app ver; do
+        [[ -z "$app" ]] && continue
+        echo "FLATPAK|similar|$app|$ver|flatpak install $app|-"
+    done <<< "$available"
+}
+
+# --- Печать строк ---
+print_rows() {
+    while IFS='|' read -r src status id ver inst rm; do
+        [[ -z "$src" ]] && continue
+        hr
+        case "$status" in
+            installed)
+                echo "✅ $src (установлен): $id  [$ver]"
+                [[ "$rm" != "-" ]] && echo "   Удалить: $rm"
+                ;;
+            available)
+                echo "📦 $src (доступен): $id  [$ver]"
+                echo "   Установить: $inst"
+                ;;
+            similar)
+                echo "🔎 $src (похожий): $id  [$ver]"
+                echo "   Установить: $inst"
+                ;;
+        esac
+        FOUND=1
+    done
+}
+
+# --- Сбор точных совпадений ---
+EXACT_ROWS=""
+for fn in apt_exact snap_exact flatpak_exact; do
+    out=$($fn)
+    [[ -n "$out" ]] && EXACT_ROWS+="$out"$'\n'
+done
+
+if [[ -n "$EXACT_ROWS" ]]; then
+    # Точные есть — печатаем и спрашиваем про похожие
+    echo "$EXACT_ROWS" | print_rows
+    hr
+    read -r -p "Показать похожие? [y/N] " ans
+    if [[ "$ans" =~ ^[Yy]$ ]]; then
+        SIMILAR_ROWS=""
+        for fn in apt_similar snap_similar flatpak_similar; do
+            out=$($fn)
+            [[ -n "$out" ]] && SIMILAR_ROWS+="$out"$'\n'
+        done
+        if [[ -n "$SIMILAR_ROWS" ]]; then
+            echo "$SIMILAR_ROWS" | print_rows
+        else
+            hr
+            echo "Похожих не найдено."
+        fi
+    fi
+    hr
+    exit 0
+fi
+
+# Точных нет — сразу ищем похожие
+SIMILAR_ROWS=""
+for fn in apt_similar snap_similar flatpak_similar; do
+    out=$($fn)
+    [[ -n "$out" ]] && SIMILAR_ROWS+="$out"$'\n'
+done
+
+if [[ -n "$SIMILAR_ROWS" ]]; then
+    echo "$SIMILAR_ROWS" | print_rows
+    hr
+    exit 0
+fi
+
+hr
+echo "❌ Ничего не найдено по запросу: $NAME"
+echo "   Попробуйте: apt search $NAME"
+exit 1

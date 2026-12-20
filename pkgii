@@ -1,0 +1,203 @@
+#!/usr/bin/env bash
+# pkgi — информация о пакете + интерактивный выбор действия
+set -uo pipefail
+
+if [[ $# -lt 1 ]]; then
+    echo "Использование: $0 <имя-программы-или-пакета>"
+    exit 1
+fi
+
+NAME="$1"
+LIMIT=5
+
+hr() { printf '%s\n' "────────────────────────────────────────"; }
+
+# Формат: SOURCE|STATUS|ID|VERSION|INSTALL_CMD|REMOVE_CMD
+# STATUS: installed | available | similar
+
+check_apt() {
+    if dpkg-query -W -f='${Status}' "$NAME" 2>/dev/null | grep -q "install ok installed"; then
+        local ver; ver=$(dpkg-query -W -f='${Version}' "$NAME" 2>/dev/null)
+        echo "APT|installed|$NAME|$ver|sudo apt install $NAME|sudo apt remove $NAME"
+        return
+    fi
+    if apt-cache show "$NAME" >/dev/null 2>&1; then
+        local ver; ver=$(apt-cache policy "$NAME" 2>/dev/null | awk '/Candidate:/ {print $2}')
+        echo "APT|available|$NAME|$ver|sudo apt install $NAME|-"
+        return
+    fi
+    [[ ${#NAME} -lt 3 ]] && return
+    local matches
+    matches=$(apt-cache pkgnames 2>/dev/null | grep -i "$NAME" | grep -vx "$NAME" | head -"$LIMIT")
+    while IFS= read -r pkg; do
+        [[ -z "$pkg" ]] && continue
+        local ver; ver=$(apt-cache policy "$pkg" 2>/dev/null | awk '/Candidate:/ {print $2}')
+        echo "APT|similar|$pkg|$ver|sudo apt install $pkg|-"
+    done <<< "$matches"
+}
+
+check_snap() {
+    command -v snap >/dev/null 2>&1 || return
+    if snap list 2>/dev/null | awk 'NR>1 {print $1}' | grep -qx "$NAME"; then
+        local ver; ver=$(snap list "$NAME" 2>/dev/null | awk 'NR==2 {print $2}')
+        echo "SNAP|installed|$NAME|$ver|sudo snap install $NAME|sudo snap remove $NAME"
+        return
+    fi
+    [[ ${#NAME} -lt 3 ]] && return
+    local found
+    found=$(snap find "$NAME" 2>/dev/null | awk 'NR>1 {print $1, $2}' | head -"$LIMIT")
+    while read -r pkg ver; do
+        [[ -z "$pkg" ]] && continue
+        if [[ "$pkg" == "$NAME" ]]; then
+            echo "SNAP|available|$pkg|$ver|sudo snap install $pkg|-"
+        else
+            echo "SNAP|similar|$pkg|$ver|sudo snap install $pkg|-"
+        fi
+    done <<< "$found"
+}
+
+check_flatpak() {
+    command -v flatpak >/dev/null 2>&1 || return
+    local installed
+    installed=$(flatpak list --app --columns=application,version 2>/dev/null \
+        | awk -F'\t' -v n="$NAME" '
+            tolower($1) == tolower(n) || tolower($1) ~ ("\\." tolower(n) "$")
+        ')
+    if [[ -n "$installed" ]]; then
+        while IFS=$'\t' read -r app ver; do
+            echo "FLATPAK|installed|$app|$ver|flatpak install $app|flatpak uninstall $app"
+        done <<< "$installed"
+        return
+    fi
+    [[ ${#NAME} -lt 3 ]] && return
+    local available
+    available=$(flatpak search "$NAME" --columns=application,version 2>/dev/null \
+        | awk -F'\t' -v n="$NAME" 'tolower($1) ~ tolower(n)' \
+        | head -"$LIMIT")
+    while IFS=$'\t' read -r app ver; do
+        [[ -z "$app" ]] && continue
+        local last
+        last=$(echo "$app" | awk -F. '{print $NF}' | tr '[:upper:]' '[:lower:]')
+        if [[ "$last" == "$(echo "$NAME" | tr '[:upper:]' '[:lower:]')" ]]; then
+            echo "FLATPAK|available|$app|$ver|flatpak install $app|-"
+        else
+            echo "FLATPAK|similar|$app|$ver|flatpak install $app|-"
+        fi
+    done <<< "$available"
+}
+
+# --- Сбор строк ---
+ALL_ROWS=()
+for fn in check_apt check_snap check_flatpak; do
+    while IFS= read -r line; do
+        [[ -n "$line" ]] && ALL_ROWS+=("$line")
+    done < <($fn)
+done
+
+if [[ ${#ALL_ROWS[@]} -eq 0 ]]; then
+    hr
+    echo "❌ Ничего не найдено по запросу: $NAME"
+    echo "   Попробуйте: apt search $NAME"
+    exit 1
+fi
+
+# --- Разделяем на точные и похожие ---
+EXACT_ROWS=()
+SIMILAR_ROWS=()
+for row in "${ALL_ROWS[@]}"; do
+    status=$(echo "$row" | cut -d'|' -f2)
+    if [[ "$status" == "similar" ]]; then
+        SIMILAR_ROWS+=("$row")
+    else
+        EXACT_ROWS+=("$row")
+    fi
+done
+
+# --- Неинтерактивный режим: просто печатаем всё ---
+if [[ ! -t 0 || ! -t 1 ]] || ! command -v whiptail >/dev/null 2>&1; then
+    for row in "${ALL_ROWS[@]}"; do
+        IFS='|' read -r src status id ver inst rm <<< "$row"
+        hr
+        case "$status" in
+            installed)
+                echo "✅ $src (установлен): $id  [$ver]"
+                [[ "$rm" != "-" ]] && echo "   Удалить: $rm"
+                ;;
+            available)
+                echo "📦 $src (доступен): $id  [$ver]"
+                echo "   Установить: $inst"
+                ;;
+            similar)
+                echo "🔎 $src (похожий): $id  [$ver]"
+                echo "   Установить: $inst"
+                ;;
+        esac
+    done
+    hr
+    exit 0
+fi
+
+# --- Интерактивное меню с циклом ---
+SHOW_SIMILAR=0
+while true; do
+    if [[ $SHOW_SIMILAR -eq 1 ]]; then
+        CURRENT_ROWS=("${EXACT_ROWS[@]}" "${SIMILAR_ROWS[@]}")
+    else
+        CURRENT_ROWS=("${EXACT_ROWS[@]}")
+    fi
+
+    MENU_ARGS=()
+    CMDS=()
+    i=0
+    for row in "${CURRENT_ROWS[@]}"; do
+        IFS='|' read -r src status id ver inst rm <<< "$row"
+        [[ -z "$src" ]] && continue
+        case "$status" in
+            installed)
+                [[ "$rm" == "-" ]] && continue
+                label="✅ $src: удалить $id ($ver)"
+                cmd="$rm"
+                ;;
+            available)
+                label="📦 $src: установить $id ($ver)"
+                cmd="$inst"
+                ;;
+            similar)
+                label="🔎 $src: установить $id ($ver)"
+                cmd="$inst"
+                ;;
+            *) continue ;;
+        esac
+        CMDS+=("$cmd")
+        MENU_ARGS+=("$i" "$label")
+        ((i++))
+    done
+
+    # Пункт «Показать похожие» — только если есть что показывать и ещё не показали
+    if [[ $SHOW_SIMILAR -eq 0 && ${#SIMILAR_ROWS[@]} -gt 0 ]]; then
+        MENU_ARGS+=("show_similar" "🔍 Показать похожие (${#SIMILAR_ROWS[@]})")
+    fi
+
+    CHOICE=$(whiptail --title "pkgi: $NAME" \
+        --menu "Выберите действие (Enter — выполнить, Esc — выход):" \
+        22 80 12 \
+        "${MENU_ARGS[@]}" \
+        3>&1 1>&2 2>&3)
+
+    # Esc / Cancel → пустой CHOICE → выход
+    [[ -z "$CHOICE" ]] && { echo "Выход."; exit 0; }
+
+    if [[ "$CHOICE" == "show_similar" ]]; then
+        SHOW_SIMILAR=1
+        continue
+    fi
+
+    CMD="${CMDS[$CHOICE]}"
+    echo "Будет выполнено: $CMD"
+    read -r -p "Подтвердить? [y/N] " ans
+    if [[ "$ans" =~ ^[Yy]$ ]]; then
+        eval "$CMD"
+        exit 0
+    fi
+    # Не подтвердили — возврат в меню
+done
