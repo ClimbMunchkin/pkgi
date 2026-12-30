@@ -1,7 +1,12 @@
 # pkgi
 
-![tests](https://github.com/ClimbMunchkin/pkgi/actions/workflows/test.yml/badge.svg)
-![last commit](https://img.shields.io/github/last-commit/ClimbMunchkin/pkgi)
+<p align="center">
+   <a href="https://github.com/ClimbMunchkin/pkgi/actions/workflows/test.yml">
+    <img alt="Test Install Script" src="https://github.com/ClimbMunchkin/pkgi/actions/workflows/test.yml/badge.svg">
+   </a>
+   <img alt="zsh" src="https://img.shields.io/github/last-commit/ClimbMunchkin/pkgi">
+</p>
+
 
 Небольшая консольная утилита для Ubuntu/Debian: по одному запросу показывает, есть ли программа в **APT**, **Snap** и **Flatpak**, установлена ли она, и предлагает команды для установки или удаления.
 
