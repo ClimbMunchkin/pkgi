@@ -67,6 +67,11 @@ run_with_spin() {
 
 trap 'stop_spin' EXIT INT TERM
 
+# Проверка, является ли APT-пакет переходным (transitional)
+is_transitional_apt() {
+    apt-cache show "$1" 2>/dev/null | grep -qiE '^(Section: (oldlibs|metapackages)|Description-en:.*transitional)'
+}
+
 # Формат: SOURCE|STATUS|ID|VERSION|INSTALL_CMD|REMOVE_CMD
 # STATUS: installed | available | similar
 
@@ -74,7 +79,11 @@ trap 'stop_spin' EXIT INT TERM
 apt_exact() {
     if dpkg-query -W -f='${Status}' "$NAME" 2>/dev/null | grep -q "install ok installed"; then
         local ver; ver=$(dpkg-query -W -f='${Version}' "$NAME" 2>/dev/null)
-        echo "APT|installed|$NAME|$ver|sudo apt install $NAME|sudo apt remove $NAME"
+        if is_transitional_apt "$NAME"; then
+            echo "APT|installed|$NAME|$ver (transitional)|sudo apt install $NAME|sudo apt remove $NAME"
+        else
+            echo "APT|installed|$NAME|$ver|sudo apt install $NAME|sudo apt remove $NAME"
+        fi
         return
     fi
     if apt-cache show "$NAME" >/dev/null 2>&1; then
@@ -94,7 +103,11 @@ apt_similar() {
         ver=$(apt-cache policy "$pkg" 2>/dev/null | awk '/Candidate:/ {print $2}')
         if dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "install ok installed"; then
             ver=$(dpkg-query -W -f='${Version}' "$pkg" 2>/dev/null)
-            echo "APT|installed|$pkg|$ver|sudo apt install $pkg|sudo apt remove $pkg"
+            if is_transitional_apt "$pkg"; then
+                echo "APT|installed|$pkg|$ver (transitional)|sudo apt install $pkg|sudo apt remove $pkg"
+            else
+                echo "APT|installed|$pkg|$ver|sudo apt install $pkg|sudo apt remove $pkg"
+            fi
         else
             echo "APT|similar|$pkg|$ver|sudo apt install $pkg|-"
         fi
@@ -186,8 +199,15 @@ print_rows() {
         hr
         case "$status" in
             installed)
-                echo "✅ $src (установлен): $id  [$ver]"
-                [[ "$rm" != "-" ]] && echo "   Удалить: $rm"
+                if [[ "$ver" == *"(transitional)"* ]]; then
+                    echo "✅ $src (установлен, переходный пакет): $id  [$ver]"
+                    [[ "$rm" != "-" ]] && echo "   Удалить: $rm"
+                    echo "   ⚠ Это transitional-пакет-заглушка. Реальный пакет может быть установлен отдельно, например в Snap:"
+                    echo "      snap list ${id##*.} 2>/dev/null && sudo snap remove ${id##*.}"
+                else
+                    echo "✅ $src (установлен): $id  [$ver]"
+                    [[ "$rm" != "-" ]] && echo "   Удалить: $rm"
+                fi
                 ;;
             available)
                 echo "📦 $src (доступен): $id  [$ver]"
