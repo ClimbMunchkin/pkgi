@@ -69,8 +69,13 @@ SPIN_PID=""
 # start_spin "Подпись" — анимация в фоне, вывод в stderr (не перехватывается $(...))
 start_spin() {
     local label="$1"
-    stop_spin
+    if [[ -n "${SPIN_PID:-}" ]]; then
+        kill "$SPIN_PID" 2>/dev/null || true
+        wait "$SPIN_PID" 2>/dev/null || true
+        SPIN_PID=""
+    fi
     (
+        trap 'exit 0' TERM INT HUP
         local i=0
         while :; do
             printf '\r\033[K%s %s' "${spinstr:i++%${#spinstr}:1}" "$label" >&2
@@ -78,7 +83,6 @@ start_spin() {
         done
     ) &
     SPIN_PID=$!
-    disown "$SPIN_PID" 2>/dev/null || true
 }
 
 # stop_spin "Итоговая строка" — заменяет строку спиннера на итог (в stderr)
@@ -113,7 +117,9 @@ run_with_spin() {
     printf '%s' "$out"
 }
 
-trap 'stop_spin' EXIT INT TERM
+trap 'stop_spin; exit 130' INT
+trap 'stop_spin; exit 143' TERM
+trap 'stop_spin' EXIT
 
 # Проверка, является ли APT-пакет переходным (transitional)
 is_transitional_apt() {
