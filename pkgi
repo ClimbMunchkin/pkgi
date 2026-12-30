@@ -1,14 +1,55 @@
 #!/usr/bin/env bash
 # pkgi — информация о пакете: установлен ли, откуда, как поставить/удалить
-# Использование: ./pkgi.sh <имя>
+# Использование: ./pkgi.sh [-s|--similar] <имя>
 set -uo pipefail
 
-if [[ $# -lt 1 ]]; then
-    echo "Использование: $0 <имя-программы-или-пакета>"
+FORCE_SIMILAR=0
+
+usage() {
+    cat <<EOF
+Использование: $0 [-s|--similar] <имя-программы-или-пакета>
+
+Опции:
+  -s, --similar   всегда показывать похожие пакеты (без вопроса)
+  -h, --help      показать эту справку
+EOF
+}
+
+# ─── Разбор аргументов ──────────────────────────────────────
+ARGS=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -s|--similar)
+            FORCE_SIMILAR=1
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --)
+            shift
+            ARGS+=("$@")
+            break
+            ;;
+        -*)
+            echo "Неизвестная опция: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+        *)
+            ARGS+=("$1")
+            shift
+            ;;
+    esac
+done
+
+if [[ ${#ARGS[@]} -lt 1 ]]; then
+    usage
     exit 1
 fi
 
-NAME="$1"
+NAME="${ARGS[0]}"
 FOUND=0
 LIMIT=5
 
@@ -228,6 +269,18 @@ command -v apt-cache >/dev/null 2>&1 && MANAGERS+=("apt")
 command -v snap      >/dev/null 2>&1 && MANAGERS+=("snap")
 command -v flatpak   >/dev/null 2>&1 && MANAGERS+=("flatpak")
 
+# ─── Хелпер: собрать похожие ────────────────────────────────
+collect_similar() {
+    SIMILAR_ROWS=""
+    for m in "${MANAGERS[@]}"; do
+        upper=$(echo "$m" | tr '[:lower:]' '[:upper:]')
+        fn="${m}_similar"
+        tpl="  %s $upper (похожие) — найдено: %s"
+        out=$(run_with_spin "🔍 Похожие в $upper..." "$tpl" "$fn")
+        [[ -n "$out" ]] && SIMILAR_ROWS+="$out"$'\n'
+    done
+}
+
 # ─── Сбор точных совпадений ─────────────────────────────────
 EXACT_ROWS=""
 for m in "${MANAGERS[@]}"; do
@@ -242,6 +295,18 @@ if [[ -n "$EXACT_ROWS" ]]; then
     echo "$EXACT_ROWS" | print_rows
     hr
 
+    if [[ $FORCE_SIMILAR -eq 1 ]]; then
+        collect_similar
+        if [[ -n "$SIMILAR_ROWS" ]]; then
+            echo "$SIMILAR_ROWS" | print_rows
+        else
+            hr
+            echo "Похожих не найдено."
+        fi
+        hr
+        exit 0
+    fi
+
     # Если среди точных есть установленный — выходим без вопроса про похожие
     if grep -q '|installed|' <<< "$EXACT_ROWS"; then
         exit 0
@@ -250,14 +315,7 @@ if [[ -n "$EXACT_ROWS" ]]; then
     # Все точные — только available: спрашиваем про похожие
     read -r -p "Показать похожие? [y/N] " ans
     if [[ "$ans" =~ ^[Yy]$ ]]; then
-        SIMILAR_ROWS=""
-        for m in "${MANAGERS[@]}"; do
-            upper=$(echo "$m" | tr '[:lower:]' '[:upper:]')
-            fn="${m}_similar"
-            tpl="  %s $upper (похожие) — найдено: %s"
-            out=$(run_with_spin "🔍 Похожие в $upper..." "$tpl" "$fn")
-            [[ -n "$out" ]] && SIMILAR_ROWS+="$out"$'\n'
-        done
+        collect_similar
         if [[ -n "$SIMILAR_ROWS" ]]; then
             echo "$SIMILAR_ROWS" | print_rows
         else
@@ -270,14 +328,7 @@ if [[ -n "$EXACT_ROWS" ]]; then
 fi
 
 # ─── Точных нет — сразу ищем похожие ────────────────────────
-SIMILAR_ROWS=""
-for m in "${MANAGERS[@]}"; do
-    upper=$(echo "$m" | tr '[:lower:]' '[:upper:]')
-    fn="${m}_similar"
-    tpl="  %s $upper (похожие) — найдено: %s"
-    out=$(run_with_spin "🔍 Похожие в $upper..." "$tpl" "$fn")
-    [[ -n "$out" ]] && SIMILAR_ROWS+="$out"$'\n'
-done
+collect_similar
 
 if [[ -n "$SIMILAR_ROWS" ]]; then
     echo "$SIMILAR_ROWS" | print_rows
