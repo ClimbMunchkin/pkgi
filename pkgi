@@ -50,6 +50,13 @@ if [[ ${#ARGS[@]} -lt 1 ]]; then
 fi
 
 NAME="${ARGS[0]}"
+
+if [[ -z "$NAME" ]]; then
+    echo "❌ Пустое имя пакета" >&2
+    usage >&2
+    exit 1
+fi
+
 FOUND=0
 LIMIT=5
 
@@ -111,6 +118,11 @@ trap 'stop_spin' EXIT INT TERM
 # Проверка, является ли APT-пакет переходным (transitional)
 is_transitional_apt() {
     apt-cache show "$1" 2>/dev/null | grep -qiE '^(Section: (oldlibs|metapackages)|Description-en:.*transitional)'
+}
+
+# Собирает из строк формата SRC|STATUS|ID|... список установленных ID
+installed_ids_from_rows() {
+    awk -F'|' '$2=="installed" {print $3}' <<< "${1:-}"
 }
 
 # Формат: SOURCE|STATUS|ID|VERSION|INSTALL_CMD|REMOVE_CMD
@@ -234,7 +246,9 @@ flatpak_similar() {
 }
 
 # --- Печать строк ---
+# print_rows [установленные-ID-через-перевод-строки]
 print_rows() {
+    local installed_ids="${1:-}"
     while IFS='|' read -r src status id ver inst rm; do
         [[ -z "$src" ]] && continue
         hr
@@ -243,8 +257,17 @@ print_rows() {
                 if [[ "$ver" == *"(transitional)"* ]]; then
                     echo "✅ $src (установлен, переходный пакет): $id  [$ver]"
                     [[ "$rm" != "-" ]] && echo "   Удалить: $rm"
-                    echo "   ⚠ Это transitional-пакет-заглушка. Реальный пакет может быть установлен отдельно, например в Snap:"
-                    echo "      snap list ${id##*.} 2>/dev/null && sudo snap remove ${id##*.}"
+                    local base="${id##*.}"
+                    local match=""
+                    if [[ -n "$installed_ids" ]]; then
+                        match=$(grep -iE "(^|\.)${base}$" <<< "$installed_ids" | head -1 || true)
+                    fi
+                    if [[ -n "$match" ]]; then
+                        echo "   ℹ Это transitional-заглушка; реальный пакет уже установлен отдельно: $match"
+                    else
+                        echo "   ⚠ Это transitional-пакет-заглушка. Реальный пакет может быть установлен отдельно, например в Snap:"
+                        echo "      snap list ${base} 2>/dev/null && sudo snap remove ${base}"
+                    fi
                 else
                     echo "✅ $src (установлен): $id  [$ver]"
                     [[ "$rm" != "-" ]] && echo "   Удалить: $rm"
@@ -292,13 +315,15 @@ for m in "${MANAGERS[@]}"; do
 done
 
 if [[ -n "$EXACT_ROWS" ]]; then
-    echo "$EXACT_ROWS" | print_rows
+    EXACT_INSTALLED=$(installed_ids_from_rows "$EXACT_ROWS")
+    echo "$EXACT_ROWS" | print_rows "$EXACT_INSTALLED"
     hr
 
     if [[ $FORCE_SIMILAR -eq 1 ]]; then
         collect_similar
+        ALL_INSTALLED=$( { printf '%s\n' "$EXACT_INSTALLED"; installed_ids_from_rows "$SIMILAR_ROWS"; } | sort -u )
         if [[ -n "$SIMILAR_ROWS" ]]; then
-            echo "$SIMILAR_ROWS" | print_rows
+            echo "$SIMILAR_ROWS" | print_rows "$ALL_INSTALLED"
         else
             hr
             echo "Похожих не найдено."
@@ -316,8 +341,9 @@ if [[ -n "$EXACT_ROWS" ]]; then
     read -r -p "Показать похожие? [y/N] " ans
     if [[ "$ans" =~ ^[Yy]$ ]]; then
         collect_similar
+        ALL_INSTALLED=$( { printf '%s\n' "$EXACT_INSTALLED"; installed_ids_from_rows "$SIMILAR_ROWS"; } | sort -u )
         if [[ -n "$SIMILAR_ROWS" ]]; then
-            echo "$SIMILAR_ROWS" | print_rows
+            echo "$SIMILAR_ROWS" | print_rows "$ALL_INSTALLED"
         else
             hr
             echo "Похожих не найдено."
@@ -329,9 +355,10 @@ fi
 
 # ─── Точных нет — сразу ищем похожие ────────────────────────
 collect_similar
+ALL_INSTALLED=$(installed_ids_from_rows "$SIMILAR_ROWS")
 
 if [[ -n "$SIMILAR_ROWS" ]]; then
-    echo "$SIMILAR_ROWS" | print_rows
+    echo "$SIMILAR_ROWS" | print_rows "$ALL_INSTALLED"
     hr
     exit 0
 fi
