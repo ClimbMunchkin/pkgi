@@ -1,0 +1,22 @@
+name: tests
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+    branches: [ master ]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        ubuntu: [ "22.04", "24.04" ]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Сделать скрипты исполняемыми
+        run: chmod +x pkgi tests/test-pkgi.sh
+
+      - name: Запустить тесты
+        run: ./tests/test-pkgi.sh ./pkgi
