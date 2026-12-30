@@ -14,6 +14,59 @@ LIMIT=5
 
 hr() { printf '%s\n' "────────────────────────────────────────"; }
 
+# ─── Спиннер ────────────────────────────────────────────────
+spinstr='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
+SPIN_PID=""
+
+# start_spin "Подпись" — анимация в фоне, вывод в stderr (не перехватывается $(...))
+start_spin() {
+    local label="$1"
+    stop_spin
+    (
+        local i=0
+        while :; do
+            printf '\r\033[K%s %s' "${spinstr:i++%${#spinstr}:1}" "$label" >&2
+            sleep 0.08
+        done
+    ) &
+    SPIN_PID=$!
+    disown "$SPIN_PID" 2>/dev/null || true
+}
+
+# stop_spin "Итоговая строка" — заменяет строку спиннера на итог (в stderr)
+stop_spin() {
+    local final="${1:-}"
+    if [[ -n "${SPIN_PID:-}" ]]; then
+        kill "$SPIN_PID" 2>/dev/null || true
+        wait "$SPIN_PID" 2>/dev/null || true
+        SPIN_PID=""
+        if [[ -n "$final" ]]; then
+            printf '\r\033[K%s\n' "$final" >&2
+        else
+            printf '\r\033[K' >&2
+        fi
+    fi
+}
+
+# run_with_spin "Подпись" "Итог-шаблон" команда...
+# stdout команды возвращается (для $(...)), спиннер и итог — в stderr.
+run_with_spin() {
+    local label="$1"; local done_tpl="$2"; shift 2
+    start_spin "$label"
+    local out
+    out=$("$@" 2>/dev/null)
+    local n=0
+    [[ -n "$out" ]] && n=$(printf '%s\n' "$out" | grep -c .)
+    if [[ $n -gt 0 ]]; then
+        stop_spin "$(printf "$done_tpl" "✔" "$n")"
+    else
+        stop_spin "$(printf "$done_tpl" "✖" "0")"
+    fi
+    printf '%s' "$out"
+}
+
+trap 'stop_spin' EXIT INT TERM
+
 # Формат: SOURCE|STATUS|ID|VERSION|INSTALL_CMD|REMOVE_CMD
 # STATUS: installed | available | similar
 
@@ -82,7 +135,6 @@ flatpak_exact() {
         done <<< "$installed"
         return
     fi
-    # доступные: только если последний сегмент ID совпадает точно
     local available
     available=$(flatpak search "$NAME" --columns=application,version 2>/dev/null \
         | awk -F'\t' -v n="$NAME" '
@@ -134,22 +186,33 @@ print_rows() {
     done
 }
 
-# --- Сбор точных совпадений ---
+# ─── Список опрашиваемых менеджеров ─────────────────────────
+MANAGERS=()
+command -v apt-cache >/dev/null 2>&1 && MANAGERS+=("apt")
+command -v snap      >/dev/null 2>&1 && MANAGERS+=("snap")
+command -v flatpak   >/dev/null 2>&1 && MANAGERS+=("flatpak")
+
+# ─── Сбор точных совпадений ─────────────────────────────────
 EXACT_ROWS=""
-for fn in apt_exact snap_exact flatpak_exact; do
-    out=$($fn)
+for m in "${MANAGERS[@]}"; do
+    upper=$(echo "$m" | tr '[:lower:]' '[:upper:]')
+    fn="${m}_exact"
+    tpl="  %s $upper — найдено: %s"
+    out=$(run_with_spin "🔍 Поиск в $upper..." "$tpl" "$fn")
     [[ -n "$out" ]] && EXACT_ROWS+="$out"$'\n'
 done
 
 if [[ -n "$EXACT_ROWS" ]]; then
-    # Точные есть — печатаем и спрашиваем про похожие
     echo "$EXACT_ROWS" | print_rows
     hr
     read -r -p "Показать похожие? [y/N] " ans
     if [[ "$ans" =~ ^[Yy]$ ]]; then
         SIMILAR_ROWS=""
-        for fn in apt_similar snap_similar flatpak_similar; do
-            out=$($fn)
+        for m in "${MANAGERS[@]}"; do
+            upper=$(echo "$m" | tr '[:lower:]' '[:upper:]')
+            fn="${m}_similar"
+            tpl="  %s $upper (похожие) — найдено: %s"
+            out=$(run_with_spin "🔍 Похожие в $upper..." "$tpl" "$fn")
             [[ -n "$out" ]] && SIMILAR_ROWS+="$out"$'\n'
         done
         if [[ -n "$SIMILAR_ROWS" ]]; then
@@ -163,10 +226,13 @@ if [[ -n "$EXACT_ROWS" ]]; then
     exit 0
 fi
 
-# Точных нет — сразу ищем похожие
+# ─── Точных нет — сразу ищем похожие ────────────────────────
 SIMILAR_ROWS=""
-for fn in apt_similar snap_similar flatpak_similar; do
-    out=$($fn)
+for m in "${MANAGERS[@]}"; do
+    upper=$(echo "$m" | tr '[:lower:]' '[:upper:]')
+    fn="${m}_similar"
+    tpl="  %s $upper (похожие) — найдено: %s"
+    out=$(run_with_spin "🔍 Похожие в $upper..." "$tpl" "$fn")
     [[ -n "$out" ]] && SIMILAR_ROWS+="$out"$'\n'
 done
 
