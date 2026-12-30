@@ -26,9 +26,10 @@ fail() { echo "  ✖ $1"; ((FAIL++)); }
 skip() { echo "  ⊘ $1 (skip)"; ((SKIP++)); }
 
 # check_rc "описание" "ожидаемый_код" команда...
+# Подаёт N через stdin, чтобы read в скрипте не ждал терминал.
 check_rc() {
     local desc="$1"; local expected="$2"; shift 2
-    local out; out=$("$@" 2>&1); local rc=$?
+    local out; out=$(printf 'N\n' | "$@" 2>&1); local rc=$?
     if [[ $rc -eq $expected ]]; then
         pass "$desc (rc=$rc)"
     else
@@ -40,7 +41,7 @@ check_rc() {
 # check_out "описание" "regex" команда...
 check_out() {
     local desc="$1"; local pattern="$2"; shift 2
-    local out; out=$("$@" 2>&1)
+    local out; out=$(printf 'N\n' | "$@" 2>&1)
     if grep -qE "$pattern" <<< "$out"; then
         pass "$desc"
     else
@@ -52,7 +53,7 @@ check_out() {
 # check_no_out "описание" "regex" команда...
 check_no_out() {
     local desc="$1"; local pattern="$2"; shift 2
-    local out; out=$("$@" 2>&1)
+    local out; out=$(printf 'N\n' | "$@" 2>&1)
     if grep -qE "$pattern" <<< "$out"; then
         fail "$desc (неожиданно найдено: $pattern)"
         echo "     вывод: ${out:0:200}"
@@ -66,8 +67,8 @@ check_no_out() {
 check_streams() {
     local desc="$1"; shift
     local out err
-    out=$("$@" 2>/dev/null)
-    err=$("$@" 2>&1 1>/dev/null)
+    out=$(printf 'N\n' | "$@" 2>/dev/null)
+    err=$(printf 'N\n' | "$@" 2>&1 1>/dev/null)
     if grep -qE 'Поиск в|найдено:' <<< "$err" && ! grep -qE 'Поиск в|найдено:' <<< "$out"; then
         pass "$desc"
     else
@@ -105,26 +106,10 @@ echo "── Только available ──"
 if dpkg-query -W -f='${Status}' cowsay 2>/dev/null | grep -q "install ok installed"; then
     skip "cowsay установлен — тест available пропущен"
 else
-    # Передаём N через stdin, чтобы read не ждал ввода.
-    # Приглашение «Показать похожие?» (read -p) при пайпе может не печататься —
-    # это нормально для bash, поэтому его не проверяем.
-    out=$(printf 'N\n' | "$SCRIPT" cowsay 2>&1); rc=$?
-    if [[ $rc -eq 0 ]]; then
-        pass "cowsay: available → 0 (при N) (rc=$rc)"
-    else
-        fail "cowsay: available → 0 (при N) (ожидался rc=0, получен $rc)"
-        echo "     вывод: ${out:0:200}"
-    fi
-    if grep -qE '📦 APT \(доступен\): cowsay' <<< "$out"; then
-        pass "cowsay: показан как доступный"
-    else
-        fail "cowsay: показан как доступный"
-    fi
-    if grep -qE 'Установить: sudo apt install cowsay' <<< "$out"; then
-        pass "cowsay: есть команда установки"
-    else
-        fail "cowsay: есть команда установки"
-    fi
+    # check_rc/check_out сами подают N через stdin — read не ждёт терминал.
+    check_rc  "cowsay: available → 0 (при N)" 0 "$SCRIPT" cowsay
+    check_out "cowsay: показан как доступный" '📦 APT \(доступен\): cowsay' "$SCRIPT" cowsay
+    check_out "cowsay: есть команда установки" 'Установить: sudo apt install cowsay' "$SCRIPT" cowsay
 fi
 
 # ─── 4. Поиск: похожие ──────────────────────────────────────
