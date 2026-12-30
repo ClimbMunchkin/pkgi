@@ -90,8 +90,14 @@ apt_similar() {
     matches=$(apt-cache pkgnames 2>/dev/null | grep -i "$NAME" | grep -vx "$NAME" | head -"$LIMIT")
     while IFS= read -r pkg; do
         [[ -z "$pkg" ]] && continue
-        local ver; ver=$(apt-cache policy "$pkg" 2>/dev/null | awk '/Candidate:/ {print $2}')
-        echo "APT|similar|$pkg|$ver|sudo apt install $pkg|-"
+        local ver
+        ver=$(apt-cache policy "$pkg" 2>/dev/null | awk '/Candidate:/ {print $2}')
+        if dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "install ok installed"; then
+            ver=$(dpkg-query -W -f='${Version}' "$pkg" 2>/dev/null)
+            echo "APT|installed|$pkg|$ver|sudo apt install $pkg|sudo apt remove $pkg"
+        else
+            echo "APT|similar|$pkg|$ver|sudo apt install $pkg|-"
+        fi
     done <<< "$matches"
 }
 
@@ -113,11 +119,16 @@ snap_exact() {
 snap_similar() {
     command -v snap >/dev/null 2>&1 || return
     [[ ${#NAME} -lt 3 ]] && return
-    local found
+    local installed_list found
+    installed_list=$(snap list 2>/dev/null | awk 'NR>1 {print $1}')
     found=$(snap find "$NAME" 2>/dev/null | awk 'NR>1 {print $1, $2}' | grep -v "^$NAME " | head -"$LIMIT")
     while read -r pkg ver; do
         [[ -z "$pkg" ]] && continue
-        echo "SNAP|similar|$pkg|$ver|sudo snap install $pkg|-"
+        if grep -qx "$pkg" <<< "$installed_list"; then
+            echo "SNAP|installed|$pkg|$ver|sudo snap install $pkg|sudo snap remove $pkg"
+        else
+            echo "SNAP|similar|$pkg|$ver|sudo snap install $pkg|-"
+        fi
     done <<< "$found"
 }
 
@@ -150,7 +161,8 @@ flatpak_exact() {
 flatpak_similar() {
     command -v flatpak >/dev/null 2>&1 || return
     [[ ${#NAME} -lt 3 ]] && return
-    local available
+    local installed_list available
+    installed_list=$(flatpak list --app --columns=application 2>/dev/null)
     available=$(flatpak search "$NAME" --columns=application,version 2>/dev/null \
         | awk -F'\t' -v n="$NAME" '
             tolower($1) ~ tolower(n) &&
@@ -159,7 +171,11 @@ flatpak_similar() {
         ' | head -"$LIMIT")
     while IFS=$'\t' read -r app ver; do
         [[ -z "$app" ]] && continue
-        echo "FLATPAK|similar|$app|$ver|flatpak install $app|-"
+        if grep -qx "$app" <<< "$installed_list"; then
+            echo "FLATPAK|installed|$app|$ver|flatpak install $app|flatpak uninstall $app"
+        else
+            echo "FLATPAK|similar|$app|$ver|flatpak install $app|-"
+        fi
     done <<< "$available"
 }
 
