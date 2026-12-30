@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        ubuntu: [ "22.04", "24.04" ]
+        ubuntu: [ "22.04", "24.04", "26.04" ]
     steps:
       - uses: actions/checkout@v4
 
