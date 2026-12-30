@@ -8,9 +8,85 @@ if [[ $# -lt 1 ]]; then
 fi
 
 NAME="$1"
+
+# 4. Имя после разбора аргументов не может быть пустым
+if [[ -z "$NAME" ]]; then
+    echo "❌ Пустое имя пакета" >&2
+    exit 1
+fi
+
 LIMIT=5
 
 hr() { printf '%s\n' "────────────────────────────────────────"; }
+
+# ─── Спиннер ────────────────────────────────────────────────
+spinstr='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
+SPIN_PID=""
+
+# start_spin "Подпись" — анимация в фоне, вывод в stderr (не перехватывается $(...))
+start_spin() {
+    local label="$1"
+    if [[ -n "${SPIN_PID:-}" ]]; then
+        kill "$SPIN_PID" 2>/dev/null || true
+        wait "$SPIN_PID" 2>/dev/null || true
+        SPIN_PID=""
+    fi
+    (
+        trap 'exit 0' TERM INT HUP
+        local i=0
+        while :; do
+            printf '\r\033[K%s %s' "${spinstr:i++%${#spinstr}:1}" "$label" >&2
+            sleep 0.08
+        done
+    ) &
+    SPIN_PID=$!
+}
+
+# stop_spin "Итоговая строка" — заменяет строку спиннера на итог (в stderr)
+stop_spin() {
+    local final="${1:-}"
+    if [[ -n "${SPIN_PID:-}" ]]; then
+        kill "$SPIN_PID" 2>/dev/null || true
+        wait "$SPIN_PID" 2>/dev/null || true
+        SPIN_PID=""
+        if [[ -n "$final" ]]; then
+            printf '\r\033[K%s\n' "$final" >&2
+        else
+            printf '\r\033[K' >&2
+        fi
+    fi
+}
+
+# run_with_spin "Подпись" "Итог-шаблон" команда...
+run_with_spin() {
+    local label="$1"; local done_tpl="$2"; shift 2
+    start_spin "$label"
+    local out
+    out=$("$@" 2>/dev/null)
+    local n=0
+    [[ -n "$out" ]] && n=$(printf '%s\n' "$out" | grep -c .)
+    if [[ $n -gt 0 ]]; then
+        stop_spin "$(printf "$done_tpl" "✔" "$n")"
+    else
+        stop_spin "$(printf "$done_tpl" "✖" "0")"
+    fi
+    printf '%s' "$out"
+}
+
+# 5. Корректная обработка Ctrl+C и завершение скрипта
+trap 'stop_spin; exit 130' INT
+trap 'stop_spin; exit 143' TERM
+trap 'stop_spin' EXIT
+
+# 3. Проверка, является ли APT-пакет переходным (transitional)
+is_transitional_apt() {
+    apt-cache show "$1" 2>/dev/null | grep -qiE '^(Section: (oldlibs|metapackages)|Description-en:.*transitional)'
+}
+
+# Собирает из строк формата SRC|STATUS|ID|... список установленных ID
+installed_ids_from_rows() {
+    awk -F'|' '$2=="installed" {print $3}' <<< "${1:-}"
+}
 
 # Формат: SOURCE|STATUS|ID|VERSION|INSTALL_CMD|REMOVE_CMD
 # STATUS: installed | available | similar
@@ -18,7 +94,11 @@ hr() { printf '%s\n' "───────────────────�
 check_apt() {
     if dpkg-query -W -f='${Status}' "$NAME" 2>/dev/null | grep -q "install ok installed"; then
         local ver; ver=$(dpkg-query -W -f='${Version}' "$NAME" 2>/dev/null)
-        echo "APT|installed|$NAME|$ver|sudo apt install $NAME|sudo apt remove $NAME"
+        if is_transitional_apt "$NAME"; then
+            echo "APT|installed|$NAME|$ver (transitional)|sudo apt install $NAME|sudo apt remove $NAME"
+        else
+            echo "APT|installed|$NAME|$ver|sudo apt install $NAME|sudo apt remove $NAME"
+        fi
         return
     fi
     if apt-cache show "$NAME" >/dev/null 2>&1; then
@@ -31,8 +111,19 @@ check_apt() {
     matches=$(apt-cache pkgnames 2>/dev/null | grep -i "$NAME" | grep -vx "$NAME" | head -"$LIMIT")
     while IFS= read -r pkg; do
         [[ -z "$pkg" ]] && continue
-        local ver; ver=$(apt-cache policy "$pkg" 2>/dev/null | awk '/Candidate:/ {print $2}')
-        echo "APT|similar|$pkg|$ver|sudo apt install $pkg|-"
+        local ver
+        ver=$(apt-cache policy "$pkg" 2>/dev/null | awk '/Candidate:/ {print $2}')
+        # 2. Поиск установленных среди похожих
+        if dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "install ok installed"; then
+            ver=$(dpkg-query -W -f='${Version}' "$pkg" 2>/dev/null)
+            if is_transitional_apt "$pkg"; then
+                echo "APT|installed|$pkg|$ver (transitional)|sudo apt install $pkg|sudo apt remove $pkg"
+            else
+                echo "APT|installed|$pkg|$ver|sudo apt install $pkg|sudo apt remove $pkg"
+            fi
+        else
+            echo "APT|similar|$pkg|$ver|sudo apt install $pkg|-"
+        fi
     done <<< "$matches"
 }
 
@@ -44,11 +135,15 @@ check_snap() {
         return
     fi
     [[ ${#NAME} -lt 3 ]] && return
-    local found
+    local installed_list found
+    installed_list=$(snap list 2>/dev/null | awk 'NR>1 {print $1}')
     found=$(snap find "$NAME" 2>/dev/null | awk 'NR>1 {print $1, $2}' | head -"$LIMIT")
     while read -r pkg ver; do
         [[ -z "$pkg" ]] && continue
-        if [[ "$pkg" == "$NAME" ]]; then
+        # 2. Поиск установленных среди похожих
+        if grep -qx "$pkg" <<< "$installed_list"; then
+            echo "SNAP|installed|$pkg|$ver|sudo snap install $pkg|sudo snap remove $pkg"
+        elif [[ "$pkg" == "$NAME" ]]; then
             echo "SNAP|available|$pkg|$ver|sudo snap install $pkg|-"
         else
             echo "SNAP|similar|$pkg|$ver|sudo snap install $pkg|-"
@@ -70,12 +165,18 @@ check_flatpak() {
         return
     fi
     [[ ${#NAME} -lt 3 ]] && return
-    local available
+    local installed_list available
+    installed_list=$(flatpak list --app --columns=application 2>/dev/null)
     available=$(flatpak search "$NAME" --columns=application,version 2>/dev/null \
         | awk -F'\t' -v n="$NAME" 'tolower($1) ~ tolower(n)' \
         | head -"$LIMIT")
     while IFS=$'\t' read -r app ver; do
         [[ -z "$app" ]] && continue
+        # 2. Поиск установленных среди похожих
+        if grep -qx "$app" <<< "$installed_list"; then
+            echo "FLATPAK|installed|$app|$ver|flatpak install $app|flatpak uninstall $app"
+            continue
+        fi
         local last
         last=$(echo "$app" | awk -F. '{print $NF}' | tr '[:upper:]' '[:lower:]')
         if [[ "$last" == "$(echo "$NAME" | tr '[:upper:]' '[:lower:]')" ]]; then
@@ -86,12 +187,16 @@ check_flatpak() {
     done <<< "$available"
 }
 
-# --- Сбор строк ---
+# --- Сбор строк с спиннером ---
 ALL_ROWS=()
-for fn in check_apt check_snap check_flatpak; do
+for m in apt snap flatpak; do
+    upper=$(echo "$m" | tr '[:lower:]' '[:upper:]')
+    fn="check_${m}"
+    tpl="  %s $upper — найдено: %s"
+    out=$(run_with_spin "🔍 Поиск в $upper..." "$tpl" "$fn")
     while IFS= read -r line; do
         [[ -n "$line" ]] && ALL_ROWS+=("$line")
-    done < <($fn)
+    done <<< "$out"
 done
 
 if [[ ${#ALL_ROWS[@]} -eq 0 ]]; then
@@ -113,6 +218,9 @@ for row in "${ALL_ROWS[@]}"; do
     fi
 done
 
+# Установленные ID для transitional-подсказок
+EXACT_INSTALLED=$(installed_ids_from_rows "$(printf '%s\n' "${EXACT_ROWS[@]}")")
+
 # --- Неинтерактивный режим: просто печатаем всё ---
 if [[ ! -t 0 || ! -t 1 ]] || ! command -v whiptail >/dev/null 2>&1; then
     for row in "${ALL_ROWS[@]}"; do
@@ -120,8 +228,21 @@ if [[ ! -t 0 || ! -t 1 ]] || ! command -v whiptail >/dev/null 2>&1; then
         hr
         case "$status" in
             installed)
-                echo "✅ $src (установлен): $id  [$ver]"
-                [[ "$rm" != "-" ]] && echo "   Удалить: $rm"
+                if [[ "$ver" == *"(transitional)"* ]]; then
+                    echo "✅ $src (установлен, переходный пакет): $id  [$ver]"
+                    [[ "$rm" != "-" ]] && echo "   Удалить: $rm"
+                    local_base="${id##*.}"
+                    match=$(grep -iE "(^|\.)${local_base}$" <<< "$EXACT_INSTALLED" | head -1 || true)
+                    if [[ -n "$match" ]]; then
+                        echo "   ℹ Это transitional-заглушка; реальный пакет уже установлен отдельно: $match"
+                    else
+                        echo "   ⚠ Это transitional-пакет-заглушка. Реальный пакет может быть установлен отдельно, например в Snap:"
+                        echo "      snap list ${local_base} 2>/dev/null && sudo snap remove ${local_base}"
+                    fi
+                else
+                    echo "✅ $src (установлен): $id  [$ver]"
+                    [[ "$rm" != "-" ]] && echo "   Удалить: $rm"
+                fi
                 ;;
             available)
                 echo "📦 $src (доступен): $id  [$ver]"
