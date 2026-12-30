@@ -241,6 +241,13 @@ done
 if [[ -n "$EXACT_ROWS" ]]; then
     echo "$EXACT_ROWS" | print_rows
     hr
+
+    # Если среди точных есть установленный — выходим без вопроса про похожие
+    if grep -q '|installed|' <<< "$EXACT_ROWS"; then
+        exit 0
+    fi
+
+    # Все точные — только available: спрашиваем про похожие
     read -r -p "Показать похожие? [y/N] " ans
     if [[ "$ans" =~ ^[Yy]$ ]]; then
         SIMILAR_ROWS=""
