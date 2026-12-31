@@ -83,6 +83,7 @@ QPlainTextEdit {
 }
 QLabel#title { font-size: 18px; font-weight: 700; }
 QLabel#subtitle { color: #9aa0a6; font-size: 12px; }
+QLabel#spin { color: #9aa0a6; font-size: 12px; }
 QLabel#section { color: #9aa0a6; font-size: 11px; font-weight: 600; letter-spacing: 1px; }
 QFrame#card {
     background-color: #232529;
@@ -257,6 +258,12 @@ class MainWindow(QWidget):
         self._exec_worker = None
         self._exec_busy = False
         self._exec_verb = ""
+        # Спиннер выполнения (в лейбле)
+        self._exec_spin_active = False
+        self._exec_spin_idx = 0
+        self._exec_spin_label = ""
+        self._exec_spin_timer = QTimer(self)
+        self._exec_spin_timer.timeout.connect(self._exec_spin_tick)
         self._build_ui()
         self.setStyleSheet(DARK_QSS)
 
@@ -265,12 +272,16 @@ class MainWindow(QWidget):
         root.setContentsMargins(18, 18, 18, 18)
         root.setSpacing(12)
 
-        # Подзаголовок (название — в заголовке окна)
+        # Подзаголовок + спиннер выполнения справа
         header = QHBoxLayout()
         subtitle = QLabel("Установка и удаление пакетов: apt · snap · flatpak")
         subtitle.setObjectName("subtitle")
         header.addWidget(subtitle, 0, Qt.AlignBottom)
         header.addStretch()
+        self.spin_label = QLabel("")
+        self.spin_label.setObjectName("spin")
+        self.spin_label.setVisible(False)
+        header.addWidget(self.spin_label, 0, Qt.AlignBottom)
         root.addLayout(header)
 
         # Поиск
@@ -402,7 +413,7 @@ class MainWindow(QWidget):
         v_splitter.setSizes([460, 180])
         root.addWidget(v_splitter, 1)
 
-    # ─── Спиннер в логе ────────────────────────────────────
+    # ─── Спиннер в логе (поиск) ────────────────────────────
     def _start_spin(self, label: str):
         self._spinning = True
         self._spin_label = label
@@ -435,6 +446,28 @@ class MainWindow(QWidget):
         else:
             cursor.insertText("")
         self.log.setTextCursor(cursor)
+
+    # ─── Спиннер выполнения (в лейбле) ─────────────────────
+    def _exec_spin_start(self, verb: str, pkg_id: str):
+        self._exec_spin_active = True
+        self._exec_spin_idx = 0
+        self._exec_spin_label = f"{verb}: {pkg_id}…"
+        self.spin_label.setText(f"{SPIN[0]} {self._exec_spin_label}")
+        self.spin_label.setVisible(True)
+        self._exec_spin_timer.start(80)
+
+    def _exec_spin_tick(self):
+        if not self._exec_spin_active:
+            return
+        ch = SPIN[self._exec_spin_idx % len(SPIN)]
+        self._exec_spin_idx += 1
+        self.spin_label.setText(f"{ch} {self._exec_spin_label}")
+
+    def _exec_spin_stop(self):
+        self._exec_spin_active = False
+        self._exec_spin_timer.stop()
+        self.spin_label.setText("")
+        self.spin_label.setVisible(False)
 
     # ─── Поиск (в фоне) ────────────────────────────────────
     def _start_worker(self, name: str, kind: str):
@@ -630,8 +663,6 @@ class MainWindow(QWidget):
             return []
 
     def _maybe_choose_flatpak_scope(self, cmd: list[str]) -> list[str] | None:
-        """Если flatpak install/uninstall и есть конфликт remote — спросить.
-        Возвращает команду с --system/--user или None (отмена)."""
         if not cmd or "flatpak" not in cmd[0]:
             return cmd
         if "install" not in cmd and "uninstall" not in cmd:
@@ -641,7 +672,6 @@ class MainWindow(QWidget):
         common = sys_remotes & usr_remotes
         if not common:
             return cmd
-        # Спрашиваем
         box = QMessageBox(self)
         box.setWindowTitle("Область установки flatpak")
         box.setText(
@@ -680,7 +710,6 @@ class MainWindow(QWidget):
                 return
             run_cmd = ["pkexec"] + cmd[1:]
 
-        # Если flatpak и есть конфликт remote — спросить system/user
         if cmd and "flatpak" in cmd[0]:
             chosen = self._maybe_choose_flatpak_scope(run_cmd)
             if chosen is None:
@@ -698,6 +727,9 @@ class MainWindow(QWidget):
         self.log.appendPlainText(f"$ {' '.join(run_cmd)}")
         self.log.appendPlainText(f"⏳ {self._exec_verb}: {r.pkg_id}…")
 
+        # Спиннер в лейбле
+        self._exec_spin_start(self._exec_verb, r.pkg_id)
+
         self._exec_worker = ExecWorker(run_cmd, self)
         self._exec_worker.line.connect(self._on_exec_output)
         self._exec_worker.finished_code.connect(self._on_exec_finished)
@@ -710,6 +742,7 @@ class MainWindow(QWidget):
 
     def _on_exec_finished(self, code: int):
         self._exec_busy = False
+        self._exec_spin_stop()
         self.progress.setVisible(False)
         self.btn_exec.setEnabled(True)
         self.btn_search.setEnabled(True)
@@ -725,6 +758,7 @@ class MainWindow(QWidget):
 
     def _on_exec_error(self, msg: str):
         self._exec_busy = False
+        self._exec_spin_stop()
         self.progress.setVisible(False)
         self.btn_exec.setEnabled(True)
         self.btn_search.setEnabled(True)
