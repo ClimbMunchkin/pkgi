@@ -56,6 +56,14 @@ QPushButton#danger {
     font-weight: 600;
 }
 QPushButton#danger:hover { background-color: #e0605c; }
+QPushButton#cancel {
+    background-color: #d9534f;
+    border: none;
+    color: white;
+    font-weight: 600;
+}
+QPushButton#cancel:hover { background-color: #e0605c; }
+QPushButton#cancel:disabled { background-color: #5a2f2d; color: #c9a5a3; }
 QListWidget {
     background-color: #232529;
     border: 1px solid #2f3136;
@@ -111,14 +119,14 @@ SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 class SearchWorker(QThread):
     """Выполняет collect_exact/collect_similar в отдельном потоке."""
-    progress = pyqtSignal(str, object, str)   # (label, found|None, kind)
-    finished_rows = pyqtSignal(list, str)     # (rows, kind)
+    progress = pyqtSignal(str, object, str)
+    finished_rows = pyqtSignal(list, str)
     error = pyqtSignal(str)
 
     def __init__(self, name: str, kind: str, parent=None):
         super().__init__(parent)
         self.name = name
-        self.kind = kind  # "exact" | "similar"
+        self.kind = kind
         self._cancelled = False
 
     def cancel(self):
@@ -265,7 +273,6 @@ class MainWindow(QWidget):
         self._exec_worker = None
         self._exec_busy = False
         self._exec_verb = ""
-        # Спиннер выполнения (в лейбле)
         self._exec_spin_active = False
         self._exec_spin_idx = 0
         self._exec_spin_label = ""
@@ -279,7 +286,6 @@ class MainWindow(QWidget):
         root.setContentsMargins(18, 18, 18, 18)
         root.setSpacing(12)
 
-        # Подзаголовок + спиннер выполнения справа
         header = QHBoxLayout()
         subtitle = QLabel("Установка и удаление пакетов: apt · snap · flatpak")
         subtitle.setObjectName("subtitle")
@@ -291,7 +297,6 @@ class MainWindow(QWidget):
         header.addWidget(self.spin_label, 0, Qt.AlignBottom)
         root.addLayout(header)
 
-        # Поиск
         search_row = QHBoxLayout()
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText("Введите имя пакета (например, gimp, telegram)…")
@@ -299,11 +304,15 @@ class MainWindow(QWidget):
         self.btn_search = QPushButton("Найти")
         self.btn_search.setObjectName("primary")
         self.btn_search.clicked.connect(self.do_search)
+        self.btn_cancel = QPushButton("Отменить")
+        self.btn_cancel.setObjectName("cancel")
+        self.btn_cancel.setVisible(False)
+        self.btn_cancel.clicked.connect(self.cancel_exec)
         search_row.addWidget(self.search_edit, 1)
         search_row.addWidget(self.btn_search)
+        search_row.addWidget(self.btn_cancel)
         root.addLayout(search_row)
 
-        # Тонкий прогресс-бар в зарезервированном слоте (2 px)
         progress_slot = QWidget()
         progress_slot.setFixedHeight(2)
         progress_slot.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -320,7 +329,6 @@ class MainWindow(QWidget):
 
         root.addWidget(progress_slot)
 
-        # «Показать похожие»
         similar_row = QHBoxLayout()
         self.similar_cb = QPushButton("Показать похожие")
         self.similar_cb.setCheckable(True)
@@ -330,7 +338,6 @@ class MainWindow(QWidget):
         similar_row.addStretch()
         root.addLayout(similar_row)
 
-        # Основная область: вертикальный splitter
         v_splitter = QSplitter(Qt.Vertical)
         v_splitter.setChildrenCollapsible(False)
         v_splitter.setHandleWidth(6)
@@ -338,7 +345,6 @@ class MainWindow(QWidget):
         h_splitter.setChildrenCollapsible(False)
         h_splitter.setHandleWidth(6)
 
-        # Левая часть: список
         left = QWidget()
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(0, 0, 0, 0)
@@ -352,7 +358,6 @@ class MainWindow(QWidget):
         left_layout.addWidget(self.list_widget, 1)
         h_splitter.addWidget(left)
 
-        # Правая часть: детали
         right = QFrame()
         right.setObjectName("card")
         right_layout = QVBoxLayout(right)
@@ -401,7 +406,6 @@ class MainWindow(QWidget):
         top_layout.addWidget(h_splitter, 1)
         top_widget.setMinimumHeight(180)
 
-        # Нижняя часть: лог
         bottom_widget = QWidget()
         bottom_layout = QVBoxLayout(bottom_widget)
         bottom_layout.setContentsMargins(0, 0, 0, 0)
@@ -510,7 +514,6 @@ class MainWindow(QWidget):
         self._start_worker(name, "exact")
 
     def refresh_search(self):
-        """Повторный поиск для обновления статуса после установки/удаления."""
         name = self.search_edit.text().strip()
         if not name:
             return
@@ -699,7 +702,7 @@ class MainWindow(QWidget):
         new_cmd.insert(idx, flag)
         return new_cmd
 
-    # ─── Выполнение команды (в фоне, построчный вывод) ─────
+    # ─── Выполнение команды ────────────────────────────────
     def execute_selected(self):
         if not self._current or self._exec_busy:
             return
@@ -728,13 +731,14 @@ class MainWindow(QWidget):
         self._exec_verb = "Удаление" if action == "Удалить" else "Установка"
         self.btn_exec.setEnabled(False)
         self.btn_search.setEnabled(False)
+        self.btn_cancel.setVisible(True)
+        self.btn_cancel.setEnabled(True)
         self.progress.setVisible(True)
 
         self.log.appendPlainText("")
         self.log.appendPlainText(f"$ {' '.join(run_cmd)}")
         self.log.appendPlainText(f"⏳ {self._exec_verb}: {r.pkg_id}…")
 
-        # Спиннер в лейбле
         self._exec_spin_start(self._exec_verb, r.pkg_id)
 
         self._exec_worker = ExecWorker(run_cmd, self)
@@ -743,6 +747,13 @@ class MainWindow(QWidget):
         self._exec_worker.error.connect(self._on_exec_error)
         self._exec_worker.start()
 
+    def cancel_exec(self):
+        if not self._exec_busy or self._exec_worker is None:
+            return
+        self.log.appendPlainText("⏹ Отмена…")
+        self.btn_cancel.setEnabled(False)
+        self._exec_worker.cancel()
+
     def _on_exec_output(self, text: str):
         if text.strip():
             self.log.appendPlainText(f"  {text}")
@@ -750,6 +761,7 @@ class MainWindow(QWidget):
     def _on_exec_finished(self, code: int):
         self._exec_busy = False
         self._exec_spin_stop()
+        self.btn_cancel.setVisible(False)
         self.progress.setVisible(False)
         self.btn_exec.setEnabled(True)
         self.btn_search.setEnabled(True)
@@ -766,6 +778,7 @@ class MainWindow(QWidget):
     def _on_exec_error(self, msg: str):
         self._exec_busy = False
         self._exec_spin_stop()
+        self.btn_cancel.setVisible(False)
         self.progress.setVisible(False)
         self.btn_exec.setEnabled(True)
         self.btn_search.setEnabled(True)
