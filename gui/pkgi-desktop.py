@@ -3,130 +3,15 @@
 import sys
 import shutil
 import subprocess
-from dataclasses import dataclass
 
 from PyQt5.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLineEdit,
     QPushButton, QListWidget, QListWidgetItem, QLabel, QMessageBox,
     QPlainTextEdit, QSplitter, QFrame, QProgressBar
 )
-from PyQt5.QtCore import Qt, QTimer, QSize
+from PyQt5.QtCore import Qt, QSize, QTimer
 
-# ==========================================
-# БЭКЕНД (Сбор данных)
-# ==========================================
-
-@dataclass
-class PkgEntry:
-    source: str          # APT | SNAP | FLATPAK
-    status: str          # installed | available | similar
-    pkg_id: str          # имя пакета / ID
-    version: str
-    install_cmd: list[str]
-    remove_cmd: list[str] | None
-
-def _run(cmd: list[str]) -> str:
-    try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=20).stdout
-    except (subprocess.TimeoutExpired, FileNotFoundError):
-        return ""
-
-def check_apt(name: str, limit: int = 5) -> list[PkgEntry]:
-    out: list[PkgEntry] = []
-    status = _run(["dpkg-query", "-W", "-f=${Status}", name]).strip()
-    if "install ok installed" in status:
-        ver = _run(["dpkg-query", "-W", "-f=${Version}", name]).strip()
-        out.append(PkgEntry("APT", "installed", name, ver,
-                            ["sudo", "apt", "install", name],
-                            ["sudo", "apt", "remove", name]))
-        return out
-    if _run(["apt-cache", "show", name]).strip():
-        ver = ""
-        for line in _run(["apt-cache", "policy", name]).splitlines():
-            if line.strip().startswith("Candidate:"):
-                ver = line.split(":", 1)[1].strip()
-                break
-        out.append(PkgEntry("APT", "available", name, ver,
-                            ["sudo", "apt", "install", name], None))
-        return out
-    if len(name) < 3:
-        return out
-    pkgs = [p for p in _run(["apt-cache", "pkgnames"]).splitlines()
-            if name.lower() in p.lower() and p != name][:limit]
-    for pkg in pkgs:
-        ver = ""
-        for line in _run(["apt-cache", "policy", pkg]).splitlines():
-            if line.strip().startswith("Candidate:"):
-                ver = line.split(":", 1)[1].strip()
-                break
-        out.append(PkgEntry("APT", "similar", pkg, ver,
-                            ["sudo", "apt", "install", pkg], None))
-    return out
-
-def check_snap(name: str, limit: int = 5) -> list[PkgEntry]:
-    if not shutil.which("snap"):
-        return []
-    out: list[PkgEntry] = []
-    installed = _run(["snap", "list"]).splitlines()[1:]
-    for line in installed:
-        parts = line.split()
-        if parts and parts[0] == name:
-            ver = parts[1] if len(parts) > 1 else ""
-            out.append(PkgEntry("SNAP", "installed", name, ver,
-                                ["sudo", "snap", "install", name],
-                                ["sudo", "snap", "remove", name]))
-            return out
-    if len(name) < 3:
-        return out
-    found = _run(["snap", "find", name]).splitlines()[1:]
-    for line in found[:limit]:
-        parts = line.split()
-        if not parts:
-            continue
-        pkg, ver = parts[0], parts[1] if len(parts) > 1 else ""
-        status = "available" if pkg == name else "similar"
-        out.append(PkgEntry("SNAP", status, pkg, ver,
-                            ["sudo", "snap", "install", pkg], None))
-    return out
-
-def check_flatpak(name: str, limit: int = 5) -> list[PkgEntry]:
-    if not shutil.which("flatpak"):
-        return []
-    out: list[PkgEntry] = []
-    low = name.lower()
-    installed = _run(["flatpak", "list", "--app", "--columns=application,version"]).splitlines()
-    for line in installed:
-        if "\t" not in line:
-            continue
-        app, ver = line.split("\t", 1)
-        last = app.split(".")[-1].lower()
-        if app.lower() == low or last == low:
-            out.append(PkgEntry("FLATPAK", "installed", app, ver,
-                                ["flatpak", "install", app],
-                                ["flatpak", "uninstall", app]))
-    if out:
-        return out
-    if len(name) < 3:
-        return out
-    found = _run(["flatpak", "search", name, "--columns=application,version"]).splitlines()[:limit]
-    for line in found:
-        if "\t" not in line:
-            continue
-        app, ver = line.split("\t", 1)
-        if low not in app.lower():
-            continue
-        last = app.split(".")[-1].lower()
-        status = "available" if last == low else "similar"
-        out.append(PkgEntry("FLATPAK", status, app, ver,
-                            ["flatpak", "install", app], None))
-    return out
-
-def collect(name: str, limit: int = 5) -> list[PkgEntry]:
-    rows: list[PkgEntry] = []
-    for fn in (check_apt, check_snap, check_flatpak):
-        rows.extend(fn(name, limit))
-    return rows
-
+from pkgi_backend import PkgEntry, collect
 
 # ==========================================
 # ИНТЕРФЕЙС (PyQt5)
@@ -215,6 +100,8 @@ QProgressBar::chunk { background-color: #4a7dff; border-radius: 4px; }
 QSplitter::handle { background-color: #2a2c30; }
 """
 
+SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
 class PkgCard(QFrame):
     """Карточка пакета в списке."""
     def __init__(self, entry, parent=None):
@@ -236,7 +123,8 @@ class PkgCard(QFrame):
         text_layout.setSpacing(2)
         self.name = QLabel(entry.pkg_id)
         self.name.setStyleSheet("font-weight: 600; font-size: 14px; background: transparent;")
-        self.src = QLabel(f"{entry.source}  •  {entry.version or '—'}")
+        ver = entry.version or "—"
+        self.src = QLabel(f"{entry.source}  •  {ver}")
         self.src.setStyleSheet("color: #9aa0a6; font-size: 12px; background: transparent;")
         text_layout.addWidget(self.name)
         text_layout.addWidget(self.src)
@@ -290,6 +178,10 @@ class MainWindow(QWidget):
         self.show_similar = False
         self._current = None
         self._selected_card = None
+        self._spinning = False
+        self._spin_idx = 0
+        self._spin_timer = QTimer(self)
+        self._spin_timer.timeout.connect(self._spin_tick)
         self._build_ui()
         self.setStyleSheet(DARK_QSS)
 
@@ -315,7 +207,7 @@ class MainWindow(QWidget):
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText("Введите имя пакета (например, gimp, telegram)…")
         self.search_edit.returnPressed.connect(self.do_search)
-        self.search_edit.textChanged.connect(self._debounce_search)
+        # 4. Убран debounce: поиск только по кнопке / Enter
         self.btn_search = QPushButton("Найти")
         self.btn_search.setObjectName("primary")
         self.btn_search.clicked.connect(self.do_search)
@@ -370,15 +262,19 @@ class MainWindow(QWidget):
         self.detail_name.setStyleSheet("font-size: 16px; font-weight: 700;")
         self.detail_meta = QLabel("")
         self.detail_meta.setObjectName("subtitle")
+        self.detail_note = QLabel("")
+        self.detail_note.setWordWrap(True)
+        self.detail_note.setStyleSheet("color: #ffb86c; font-size: 12px;")
 
         right_layout.addWidget(self.detail_icon)
         right_layout.addWidget(self.detail_name)
         right_layout.addWidget(self.detail_meta)
+        right_layout.addWidget(self.detail_note)
 
         cmd_label = QLabel("КОМАНДА")
         cmd_label.setObjectName("section")
         right_layout.addWidget(cmd_label)
-        
+
         self.cmd_view = QPlainTextEdit()
         self.cmd_view.setReadOnly(True)
         self.cmd_view.setFixedHeight(80)
@@ -396,7 +292,7 @@ class MainWindow(QWidget):
         btn_row.addWidget(self.btn_exec)
         right_layout.addLayout(btn_row)
         right_layout.addStretch()
-        
+
         splitter.addWidget(right)
         splitter.setSizes([520, 420])
         root.addWidget(splitter, 1)
@@ -410,26 +306,53 @@ class MainWindow(QWidget):
         self.log.setFixedHeight(120)
         root.addWidget(self.log)
 
-    def _debounce_search(self):
-        if not hasattr(self, "_debounce_timer"):
-            self._debounce_timer = QTimer(self)
-            self._debounce_timer.setSingleShot(True)
-            self._debounce_timer.timeout.connect(self.do_search)
-        self._debounce_timer.start(500)
+    # ─── Спиннер в логе ────────────────────────────────────
+    def _start_spin(self, label: str):
+        self._spinning = True
+        self._spin_label = label
+        self._spin_idx = 0
+        self._spin_timer.start(80)
+        self._spin_tick()
 
+    def _spin_tick(self):
+        if not self._spinning:
+            return
+        ch = SPIN[self._spin_idx % len(SPIN)]
+        self._spin_idx += 1
+        # перезаписываем последнюю строку лога
+        cursor = self.log.textCursor()
+        cursor.movePosition(cursor.End)
+        cursor.select(cursor.LineUnderCursor)
+        cursor.removeSelectedText()
+        cursor.insertText(f"{ch} {self._spin_label}")
+        self.log.setTextCursor(cursor)
+
+    def _stop_spin(self, final: str = ""):
+        self._spinning = False
+        self._spin_timer.stop()
+        cursor = self.log.textCursor()
+        cursor.movePosition(cursor.End)
+        cursor.select(cursor.LineUnderCursor)
+        cursor.removeSelectedText()
+        if final:
+            cursor.insertText(final + "\n")
+        else:
+            cursor.insertText("")
+        self.log.setTextCursor(cursor)
+
+    # ─── Поиск ─────────────────────────────────────────────
     def do_search(self):
         name = self.search_edit.text().strip()
         if not name:
             return
-        if hasattr(self, "_debounce_timer"):
-            self._debounce_timer.stop()
-            
+
         self.log.appendPlainText(f"Поиск: {name}")
         self.progress.setVisible(True)
         QApplication.processEvents()
-        
+
+        # 1. Спиннер в логе: APT → SNAP → FLATPAK
         try:
-            self.all_rows = collect(name)
+            self.all_rows = collect(name, progress=self._on_progress)
         finally:
             self.progress.setVisible(False)
 
@@ -446,6 +369,17 @@ class MainWindow(QWidget):
             return
         self.refresh_list()
 
+    def _on_progress(self, label: str, found):
+        """Колбэк от collect(): начало (found=None) или итог поиска по менеджеру."""
+        if found is None:
+            # новая строка со спиннером
+            self.log.appendPlainText("")
+            self._start_spin(f"🔍 Поиск в {label}…")
+        else:
+            chk = "✔" if found > 0 else "✖"
+            self._stop_spin(f"  {chk} {label} — найдено: {found}")
+
+    # ─── Список ────────────────────────────────────────────
     def refresh_list(self):
         self.show_similar = self.similar_cb.isChecked()
         rows = self.exact_rows + (self.similar_rows if self.show_similar else [])
@@ -457,7 +391,7 @@ class MainWindow(QWidget):
             item.setSizeHint(QSize(card.sizeHint().width(), card.sizeHint().height() + 8))
             self.list_widget.addItem(item)
             self.list_widget.setItemWidget(item, card)
-            
+
         self._clear_details()
         self._selected_card = None
 
@@ -465,6 +399,7 @@ class MainWindow(QWidget):
         self.detail_icon.setText("•")
         self.detail_name.setText("Выберите пакет")
         self.detail_meta.setText("")
+        self.detail_note.setText("")
         self.cmd_view.clear()
         self.btn_exec.setEnabled(False)
         self._current = None
@@ -494,10 +429,30 @@ class MainWindow(QWidget):
             action = "Установить"
             self.detail_icon.setText("📦")
             self.btn_exec.setObjectName("primary")
-            
-        self.btn_exec.setStyleSheet("") 
+
+        self.btn_exec.setStyleSheet("")
         self.detail_name.setText(r.pkg_id)
         self.detail_meta.setText(f"{r.source}  •  версия {r.version or '—'}  •  {r.status}")
+
+        # 3. Подсказка про transitional
+        if r.note == "transitional":
+            other_installed = any(
+                (e.status == "installed" and e.pkg_id != r.pkg_id)
+                for e in self.all_rows
+            )
+            if other_installed:
+                self.detail_note.setText(
+                    "ℹ Это transitional-заглушка; реальный пакет уже установлен отдельно."
+                )
+            else:
+                base = r.pkg_id.split(".")[-1]
+                self.detail_note.setText(
+                    f"⚠ Это transitional-пакет-заглушка. Реальный пакет может быть "
+                    f"установлен отдельно, например в Snap: snap list {base} && sudo snap remove {base}"
+                )
+        else:
+            self.detail_note.setText("")
+
         self.cmd_view.setPlainText(" ".join(cmd) if cmd else "—")
         self.btn_exec.setText(action)
         self.btn_exec.setEnabled(bool(cmd))
@@ -513,7 +468,7 @@ class MainWindow(QWidget):
         if not self._current:
             return
         r, cmd, action = self._current
-        
+
         if QMessageBox.question(
             self, "Подтверждение",
             f"{action} {r.pkg_id}?\n\nКоманда:\n{' '.join(cmd)}"
@@ -530,7 +485,7 @@ class MainWindow(QWidget):
         self.log.appendPlainText(f"$ {' '.join(run_cmd)}")
         self.progress.setVisible(True)
         QApplication.processEvents()
-        
+
         try:
             proc = subprocess.run(run_cmd, capture_output=True, text=True)
             if proc.stdout:
