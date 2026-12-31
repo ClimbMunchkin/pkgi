@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pkgii — GUI для управления пакетами (apt/snap/flatpak) на PyQt5."""
+"""pkgi-desktop — GUI для управления пакетами (apt/snap/flatpak) на PyQt5."""
 import sys
 import shutil
 import subprocess
@@ -282,7 +282,7 @@ class PkgCard(QFrame):
 class MainWindow(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("pkgii — менеджер пакетов")
+        self.setWindowTitle("pkgi — менеджер пакетов")
         self.resize(1000, 680)
         self.all_rows = []
         self.exact_rows = []
@@ -300,7 +300,7 @@ class MainWindow(QWidget):
 
         # Заголовок
         header = QHBoxLayout()
-        title = QLabel("pkgii")
+        title = QLabel("pkgi")
         title.setObjectName("title")
         subtitle = QLabel("Установка и удаление пакетов: apt · snap · flatpak")
         subtitle.setObjectName("subtitle")
@@ -549,7 +549,7 @@ class MainWindow(QWidget):
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
-    app.setApplicationName("pkgii")
+    app.setApplicationName("pkgi")
     w = MainWindow()
     w.show()
     sys.exit(app.exec_())
