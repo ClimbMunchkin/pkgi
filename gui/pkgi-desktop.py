@@ -765,6 +765,26 @@ class MainWindow(QWidget):
         self.log.appendPlainText(f"❌ Ошибка: {msg}")
         QMessageBox.critical(self, "Ошибка", msg)
 
+    # ─── Закрытие окна ─────────────────────────────────────
+    def closeEvent(self, event):
+        if self._exec_busy:
+            ans = QMessageBox.question(
+                self, "Подтверждение",
+                "Идёт установка/удаление пакета.\n"
+                "Прервать выполнение и закрыть окно?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if ans != QMessageBox.Yes:
+                event.ignore()
+                return
+            if self._exec_worker is not None:
+                self._exec_worker.cancel()
+                self._exec_worker.wait(2000)
+        if self._busy and self._worker is not None:
+            self._worker.wait(1000)
+        event.accept()
+
 if __name__ == "__main__":
     app = QApplication(sys.argv)
     app.setApplicationName("pkgi")
