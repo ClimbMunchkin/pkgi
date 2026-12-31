@@ -792,6 +792,20 @@ class MainWindow(QWidget):
         if code == 0:
             self.log.appendPlainText("✅ Готово")
             self.refresh_search()
+        elif code == 126:
+            self.log.appendPlainText("❌ Отменено пользователем или нет прав (pkexec: 126)")
+            QMessageBox.warning(
+                self, "Отменено",
+                "Ввод пароля отменён или недостаточно прав.\n"
+                "Команда не выполнена."
+            )
+        elif code == 127:
+            self.log.appendPlainText("❌ pkexec не найден или команда не найдена (pkexec: 127)")
+            QMessageBox.warning(
+                self, "Ошибка",
+                "pkexec не найден или команда недоступна.\n"
+                "Установите policykit-1 или проверьте команду."
+            )
         else:
             self.log.appendPlainText(f"❌ Код возврата: {code}")
             QMessageBox.warning(
