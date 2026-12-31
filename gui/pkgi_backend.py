@@ -52,14 +52,14 @@ def check_apt_exact(name: str) -> list[PkgEntry]:
             ver += " (transitional)"
             note = "transitional"
         out.append(PkgEntry("APT", "installed", name, ver,
-                            ["sudo", "apt", "install", name],
-                            ["sudo", "apt", "remove", name],
+                            ["sudo", "apt", "install", "-y", name],
+                            ["sudo", "apt", "remove", "-y", name],
                             note=note))
         return out
     if _run(["apt-cache", "show", name]).strip():
         ver = _apt_version(name, False)
         out.append(PkgEntry("APT", "available", name, ver,
-                            ["sudo", "apt", "install", name], None))
+                            ["sudo", "apt", "install", "-y", name], None))
     return out
 
 def check_apt_similar(name: str, limit: int = 5) -> list[PkgEntry]:
@@ -77,12 +77,12 @@ def check_apt_similar(name: str, limit: int = 5) -> list[PkgEntry]:
                 ver += " (transitional)"
                 note = "transitional"
             out.append(PkgEntry("APT", "installed", pkg, ver,
-                                ["sudo", "apt", "install", pkg],
-                                ["sudo", "apt", "remove", pkg],
+                                ["sudo", "apt", "install", "-y", pkg],
+                                ["sudo", "apt", "remove", "-y", pkg],
                                 note=note))
         else:
             out.append(PkgEntry("APT", "similar", pkg, ver,
-                                ["sudo", "apt", "install", pkg], None))
+                                ["sudo", "apt", "install", "-y", pkg], None))
     return out
 
 # --- Snap ---
@@ -167,8 +167,8 @@ def check_flatpak_exact(name: str) -> list[PkgEntry]:
         last = app.split(".")[-1].lower()
         if app.lower() == low or last == low:
             out.append(PkgEntry("FLATPAK", "installed", app, ver,
-                                ["flatpak", "install", app],
-                                ["flatpak", "uninstall", app]))
+                                ["flatpak", "install", "-y", app],
+                                ["flatpak", "uninstall", "-y", app]))
     if out:
         return out
     if len(name) < 3:
@@ -181,7 +181,7 @@ def check_flatpak_exact(name: str) -> list[PkgEntry]:
         last = app.split(".")[-1].lower()
         if app.lower() == low or last == low:
             out.append(PkgEntry("FLATPAK", "available", app, ver,
-                                ["flatpak", "install", app], None))
+                                ["flatpak", "install", "-y", app], None))
     return out
 
 def check_flatpak_similar(name: str, limit: int = 5) -> list[PkgEntry]:
@@ -203,11 +203,11 @@ def check_flatpak_similar(name: str, limit: int = 5) -> list[PkgEntry]:
         if app in installed:
             out.append(PkgEntry("FLATPAK", "installed", app,
                                 installed[app],
-                                ["flatpak", "install", app],
-                                ["flatpak", "uninstall", app]))
+                                ["flatpak", "install", "-y", app],
+                                ["flatpak", "uninstall", "-y", app]))
         else:
             out.append(PkgEntry("FLATPAK", "similar", app, ver,
-                                ["flatpak", "install", app], None))
+                                ["flatpak", "install", "-y", app], None))
         if len(out) >= limit:
             break
     return out
