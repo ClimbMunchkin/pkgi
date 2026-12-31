@@ -618,6 +618,50 @@ class MainWindow(QWidget):
             QApplication.clipboard().setText(cmd)
             self.log.appendPlainText("📋 Команда скопирована.")
 
+    # ─── Спец. обработка flatpak: выбор system/user ────────
+    def _flatpak_remotes(self, scope: str) -> list[str]:
+        try:
+            out = subprocess.run(
+                ["flatpak", "remotes", scope, "--columns=name"],
+                capture_output=True, text=True, timeout=10
+            ).stdout
+            return [l.strip() for l in out.splitlines() if l.strip()]
+        except Exception:
+            return []
+
+    def _maybe_choose_flatpak_scope(self, cmd: list[str]) -> list[str] | None:
+        """Если flatpak install/uninstall и есть конфликт remote — спросить.
+        Возвращает команду с --system/--user или None (отмена)."""
+        if not cmd or "flatpak" not in cmd[0]:
+            return cmd
+        if "install" not in cmd and "uninstall" not in cmd:
+            return cmd
+        sys_remotes = set(self._flatpak_remotes("--system"))
+        usr_remotes = set(self._flatpak_remotes("--user"))
+        common = sys_remotes & usr_remotes
+        if not common:
+            return cmd
+        # Спрашиваем
+        box = QMessageBox(self)
+        box.setWindowTitle("Область установки flatpak")
+        box.setText(
+            "Обнаружены одинаковые remote в system и user:\n"
+            f"{', '.join(sorted(common))}\n\n"
+            "Куда установить/удалить пакет?"
+        )
+        btn_sys = box.addButton("System", QMessageBox.YesRole)
+        btn_usr = box.addButton("User", QMessageBox.NoRole)
+        btn_cancel = box.addButton("Отмена", QMessageBox.RejectRole)
+        box.exec_()
+        clicked = box.clickedButton()
+        if clicked == btn_cancel:
+            return None
+        flag = "--system" if clicked == btn_sys else "--user"
+        idx = cmd.index("install") + 1 if "install" in cmd else cmd.index("uninstall") + 1
+        new_cmd = list(cmd)
+        new_cmd.insert(idx, flag)
+        return new_cmd
+
     # ─── Выполнение команды (в фоне, построчный вывод) ─────
     def execute_selected(self):
         if not self._current or self._exec_busy:
@@ -635,6 +679,14 @@ class MainWindow(QWidget):
                 QMessageBox.critical(self, "Ошибка", "pkexec не найден. Установите policykit-1.")
                 return
             run_cmd = ["pkexec"] + cmd[1:]
+
+        # Если flatpak и есть конфликт remote — спросить system/user
+        if cmd and "flatpak" in cmd[0]:
+            chosen = self._maybe_choose_flatpak_scope(run_cmd)
+            if chosen is None:
+                self.log.appendPlainText("Отменено пользователем.")
+                return
+            run_cmd = chosen
 
         self._exec_busy = True
         self._exec_verb = "Удаление" if action == "Удалить" else "Установка"
