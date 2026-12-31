@@ -635,7 +635,6 @@ class MainWindow(QWidget):
         self.btn_search.setEnabled(True)
         if code == 0:
             self.log.appendPlainText("✅ Готово")
-            QMessageBox.information(self, "Готово", "Команда выполнена.")
             self.do_search()
         else:
             self.log.appendPlainText(f"❌ Код возврата: {code}")
