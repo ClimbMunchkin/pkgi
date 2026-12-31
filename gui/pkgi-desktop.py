@@ -105,7 +105,7 @@ SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 
 # ==========================================
-# ФОНОВЫЙ ПОТОК ПОИСКА
+# ФОНОВЫЕ ПОТОКИ
 # ==========================================
 
 class SearchWorker(QThread):
@@ -128,6 +128,29 @@ class SearchWorker(QThread):
             else:
                 rows = collect_similar(self.name, progress=cb)
             self.finished_rows.emit(rows, self.kind)
+        except Exception as e:
+            self.error.emit(str(e))
+
+
+class ExecWorker(QThread):
+    """Выполняет команду установки/удаления в отдельном потоке."""
+    output = pyqtSignal(str)
+    output_err = pyqtSignal(str)
+    finished_code = pyqtSignal(int)
+    error = pyqtSignal(str)
+
+    def __init__(self, cmd: list[str], parent=None):
+        super().__init__(parent)
+        self.cmd = cmd
+
+    def run(self):
+        try:
+            proc = subprocess.run(self.cmd, capture_output=True, text=True)
+            if proc.stdout:
+                self.output.emit(proc.stdout)
+            if proc.stderr:
+                self.output_err.emit(proc.stderr)
+            self.finished_code.emit(proc.returncode)
         except Exception as e:
             self.error.emit(str(e))
 
@@ -214,6 +237,8 @@ class MainWindow(QWidget):
         self._spin_timer.timeout.connect(self._spin_tick)
         self._worker = None
         self._busy = False
+        self._exec_worker = None
+        self._exec_busy = False
         self._build_ui()
         self.setStyleSheet(DARK_QSS)
 
@@ -394,7 +419,7 @@ class MainWindow(QWidget):
             cursor.insertText("")
         self.log.setTextCursor(cursor)
 
-    # ─── Запуск поиска (в фоне) ────────────────────────────
+    # ─── Поиск (в фоне) ────────────────────────────────────
     def _start_worker(self, name: str, kind: str):
         if self._busy:
             return
@@ -440,7 +465,7 @@ class MainWindow(QWidget):
         self.show_similar = checked
         self.refresh_list()
 
-    # ─── Колбэки из потока ─────────────────────────────────
+    # ─── Колбэки поиска ────────────────────────────────────
     def _on_progress(self, label: str, found, kind: str):
         prefix = "Поиск в" if kind == "exact" else "Похожие в"
         if found is None:
@@ -560,7 +585,7 @@ class MainWindow(QWidget):
             self.detail_note.setText("")
         self.cmd_view.setPlainText(" ".join(cmd) if cmd else "—")
         self.btn_exec.setText(action)
-        self.btn_exec.setEnabled(bool(cmd))
+        self.btn_exec.setEnabled(bool(cmd) and not self._exec_busy)
         self._current = (r, cmd, action)
 
     def copy_cmd(self):
@@ -569,8 +594,9 @@ class MainWindow(QWidget):
             QApplication.clipboard().setText(cmd)
             self.log.appendPlainText("📋 Команда скопирована.")
 
+    # ─── Выполнение команды (в фоне) ───────────────────────
     def execute_selected(self):
-        if not self._current:
+        if not self._current or self._exec_busy:
             return
         r, cmd, action = self._current
         if QMessageBox.question(
@@ -578,30 +604,53 @@ class MainWindow(QWidget):
             f"{action} {r.pkg_id}?\n\nКоманда:\n{' '.join(cmd)}"
         ) != QMessageBox.Yes:
             return
+
         run_cmd = cmd
         if cmd and cmd[0] == "sudo":
             if not shutil.which("pkexec"):
                 QMessageBox.critical(self, "Ошибка", "pkexec не найден. Установите policykit-1.")
                 return
             run_cmd = ["pkexec"] + cmd[1:]
+
         self.log.appendPlainText(f"$ {' '.join(run_cmd)}")
+        self._exec_busy = True
+        self.btn_exec.setEnabled(False)
+        self.btn_search.setEnabled(False)
         self.progress.setVisible(True)
-        QApplication.processEvents()
-        try:
-            proc = subprocess.run(run_cmd, capture_output=True, text=True)
-            if proc.stdout:
-                self.log.appendPlainText(proc.stdout)
-            if proc.stderr:
-                self.log.appendPlainText(proc.stderr)
-            if proc.returncode == 0:
-                self.log.appendPlainText("✅ Готово")
-                QMessageBox.information(self, "Готово", f"{action} выполнено.")
-                self.do_search()
-            else:
-                self.log.appendPlainText(f"❌ Код возврата: {proc.returncode}")
-                QMessageBox.warning(self, "Ошибка", f"Команда завершилась с кодом {proc.returncode}.\nСм. лог.")
-        finally:
-            self.progress.setVisible(False)
+
+        self._exec_worker = ExecWorker(run_cmd, self)
+        self._exec_worker.output.connect(self._on_exec_output)
+        self._exec_worker.output_err.connect(self._on_exec_output)
+        self._exec_worker.finished_code.connect(self._on_exec_finished)
+        self._exec_worker.error.connect(self._on_exec_error)
+        self._exec_worker.start()
+
+    def _on_exec_output(self, text: str):
+        self.log.appendPlainText(text.rstrip())
+
+    def _on_exec_finished(self, code: int):
+        self._exec_busy = False
+        self.progress.setVisible(False)
+        self.btn_exec.setEnabled(True)
+        self.btn_search.setEnabled(True)
+        if code == 0:
+            self.log.appendPlainText("✅ Готово")
+            QMessageBox.information(self, "Готово", "Команда выполнена.")
+            self.do_search()
+        else:
+            self.log.appendPlainText(f"❌ Код возврата: {code}")
+            QMessageBox.warning(
+                self, "Ошибка",
+                f"Команда завершилась с кодом {code}.\nСм. лог."
+            )
+
+    def _on_exec_error(self, msg: str):
+        self._exec_busy = False
+        self.progress.setVisible(False)
+        self.btn_exec.setEnabled(True)
+        self.btn_search.setEnabled(True)
+        self.log.appendPlainText(f"❌ Ошибка: {msg}")
+        QMessageBox.critical(self, "Ошибка", msg)
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
