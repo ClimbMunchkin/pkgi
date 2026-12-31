@@ -7,7 +7,7 @@ import subprocess
 from PyQt5.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLineEdit,
     QPushButton, QListWidget, QListWidgetItem, QLabel, QMessageBox,
-    QPlainTextEdit, QSplitter, QFrame, QProgressBar
+    QPlainTextEdit, QSplitter, QFrame, QProgressBar, QSizePolicy
 )
 from PyQt5.QtCore import Qt, QSize, QTimer
 
@@ -98,6 +98,8 @@ QProgressBar {
 }
 QProgressBar::chunk { background-color: #4a7dff; border-radius: 4px; }
 QSplitter::handle { background-color: #2a2c30; }
+QSplitter::handle:vertical { height: 6px; }
+QSplitter::handle:hover { background-color: #4a7dff; }
 """
 
 SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
@@ -171,7 +173,7 @@ class MainWindow(QWidget):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("pkgi — менеджер пакетов")
-        self.resize(1000, 680)
+        self.resize(1000, 720)
         self.all_rows = []
         self.exact_rows = []
         self.similar_rows = []
@@ -207,7 +209,6 @@ class MainWindow(QWidget):
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText("Введите имя пакета (например, gimp, telegram)…")
         self.search_edit.returnPressed.connect(self.do_search)
-        # 4. Убран debounce: поиск только по кнопке / Enter
         self.btn_search = QPushButton("Найти")
         self.btn_search.setObjectName("primary")
         self.btn_search.clicked.connect(self.do_search)
@@ -231,9 +232,15 @@ class MainWindow(QWidget):
         similar_row.addStretch()
         root.addLayout(similar_row)
 
-        # Основная область
-        splitter = QSplitter(Qt.Horizontal)
-        splitter.setChildrenCollapsible(False)
+        # Основная область: вертикальный splitter (верх — результаты, низ — лог)
+        v_splitter = QSplitter(Qt.Vertical)
+        v_splitter.setChildrenCollapsible(False)
+        v_splitter.setHandleWidth(6)
+
+        # Верх: горизонтальный splitter (список + детали)
+        h_splitter = QSplitter(Qt.Horizontal)
+        h_splitter.setChildrenCollapsible(False)
+        h_splitter.setHandleWidth(6)
 
         # Левая часть: список
         left = QWidget()
@@ -247,7 +254,7 @@ class MainWindow(QWidget):
         self.list_widget.setSpacing(2)
         self.list_widget.currentItemChanged.connect(self.on_select)
         left_layout.addWidget(self.list_widget, 1)
-        splitter.addWidget(left)
+        h_splitter.addWidget(left)
 
         # Правая часть: детали
         right = QFrame()
@@ -293,18 +300,35 @@ class MainWindow(QWidget):
         right_layout.addLayout(btn_row)
         right_layout.addStretch()
 
-        splitter.addWidget(right)
-        splitter.setSizes([520, 420])
-        root.addWidget(splitter, 1)
+        h_splitter.addWidget(right)
+        h_splitter.setSizes([520, 420])
 
-        # Лог
+        # Верхняя часть: результаты
+        top_widget = QWidget()
+        top_layout = QVBoxLayout(top_widget)
+        top_layout.setContentsMargins(0, 0, 0, 0)
+        top_layout.addWidget(h_splitter, 1)
+        top_widget.setMinimumHeight(180)
+
+        # Нижняя часть: лог
+        bottom_widget = QWidget()
+        bottom_layout = QVBoxLayout(bottom_widget)
+        bottom_layout.setContentsMargins(0, 0, 0, 0)
+        bottom_layout.setSpacing(6)
         log_section = QLabel("ЛОГ")
         log_section.setObjectName("section")
-        root.addWidget(log_section)
+        bottom_layout.addWidget(log_section)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
-        self.log.setFixedHeight(120)
-        root.addWidget(self.log)
+        self.log.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        bottom_layout.addWidget(self.log, 1)
+        bottom_widget.setMinimumHeight(80)
+
+        v_splitter.addWidget(top_widget)
+        v_splitter.addWidget(bottom_widget)
+        v_splitter.setSizes([460, 180])
+
+        root.addWidget(v_splitter, 1)
 
     # ─── Спиннер в логе ────────────────────────────────────
     def _start_spin(self, label: str):
@@ -319,7 +343,6 @@ class MainWindow(QWidget):
             return
         ch = SPIN[self._spin_idx % len(SPIN)]
         self._spin_idx += 1
-        # перезаписываем последнюю строку лога
         cursor = self.log.textCursor()
         cursor.movePosition(cursor.End)
         cursor.select(cursor.LineUnderCursor)
@@ -350,7 +373,6 @@ class MainWindow(QWidget):
         self.progress.setVisible(True)
         QApplication.processEvents()
 
-        # 1. Спиннер в логе: APT → SNAP → FLATPAK
         try:
             self.all_rows = collect(name, progress=self._on_progress)
         finally:
@@ -370,9 +392,7 @@ class MainWindow(QWidget):
         self.refresh_list()
 
     def _on_progress(self, label: str, found):
-        """Колбэк от collect(): начало (found=None) или итог поиска по менеджеру."""
         if found is None:
-            # новая строка со спиннером
             self.log.appendPlainText("")
             self._start_spin(f"🔍 Поиск в {label}…")
         else:
@@ -434,7 +454,6 @@ class MainWindow(QWidget):
         self.detail_name.setText(r.pkg_id)
         self.detail_meta.setText(f"{r.source}  •  версия {r.version or '—'}  •  {r.status}")
 
-        # 3. Подсказка про transitional
         if r.note == "transitional":
             other_installed = any(
                 (e.status == "installed" and e.pkg_id != r.pkg_id)
