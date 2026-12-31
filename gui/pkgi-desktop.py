@@ -214,6 +214,7 @@ class MainWindow(QWidget):
         self._spin_timer = QTimer(self)
         self._spin_timer.timeout.connect(self._spin_tick)
         self._worker = None
+        self._busy = False
         self._build_ui()
         self.setStyleSheet(DARK_QSS)
 
@@ -223,12 +224,8 @@ class MainWindow(QWidget):
         root.setSpacing(12)
 
         header = QHBoxLayout()
-        title = QLabel("pkgi")
-        title.setObjectName("title")
         subtitle = QLabel("Установка и удаление пакетов: apt · snap · flatpak")
         subtitle.setObjectName("subtitle")
-        header.addWidget(title)
-        header.addSpacing(12)
         header.addWidget(subtitle, 0, Qt.AlignBottom)
         header.addStretch()
         root.addLayout(header)
@@ -379,8 +376,9 @@ class MainWindow(QWidget):
 
     # ─── Запуск поиска (в фоне) ────────────────────────────
     def _start_worker(self, name: str, kind: str):
-        if self._worker is not None and self._worker.isRunning():
+        if self._busy:
             return
+        self._busy = True
         self.progress.setVisible(True)
         self._set_busy(True)
         self._worker = SearchWorker(name, kind, self)
@@ -393,12 +391,13 @@ class MainWindow(QWidget):
         # Кнопку поиска блокируем, чтобы не запускать два поиска одновременно.
         # Остальное (список, детали, лог, «Показать похожие») остаётся доступным.
         self.btn_search.setEnabled(not busy)
-        self.search_edit.setEnabled(True)  # можно редактировать запрос
+        self.search_edit.setEnabled(True)
         if busy:
             self.similar_cb.setEnabled(False)
         else:
             self.similar_cb.setEnabled(
-                bool(self.similar_rows) or bool(self.exact_rows and len(self.search_edit.text().strip()) >= 3)
+                bool(self.similar_rows)
+                or bool(self.exact_rows and len(self.search_edit.text().strip()) >= 3)
             )
 
     def do_search(self):
@@ -431,6 +430,9 @@ class MainWindow(QWidget):
             self._stop_spin(f"  {chk} {label} — найдено: {found}")
 
     def _on_finished(self, rows, kind: str):
+        # Сбрасываем _busy ДО любых действий — чтобы можно было сразу
+        # запустить следующий worker (exact → similar).
+        self._busy = False
         self.progress.setVisible(False)
         self._set_busy(False)
         if kind == "exact":
@@ -464,6 +466,7 @@ class MainWindow(QWidget):
                     self._clear_details()
 
     def _on_error(self, msg: str):
+        self._busy = False
         self.progress.setVisible(False)
         self._set_busy(False)
         self.log.appendPlainText(f"❌ Ошибка: {msg}")
