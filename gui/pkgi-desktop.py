@@ -9,9 +9,13 @@ from PyQt5.QtWidgets import (
     QPushButton, QListWidget, QListWidgetItem, QLabel, QMessageBox,
     QPlainTextEdit, QSplitter, QFrame, QProgressBar, QSizePolicy
 )
-from PyQt5.QtCore import Qt, QSize, QTimer
+from PyQt5.QtCore import Qt, QSize, QTimer, QThread, pyqtSignal
 
 from pkgi_backend import PkgEntry, collect_exact, collect_similar
+
+# ==========================================
+# ИНТЕРФЕЙС (PyQt5)
+# ==========================================
 
 DARK_QSS = """
 QWidget {
@@ -100,19 +104,52 @@ QSplitter::handle:hover { background-color: #4a7dff; }
 
 SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
+
+# ==========================================
+# ФОНОВЫЙ ПОТОК ПОИСКА
+# ==========================================
+
+class SearchWorker(QThread):
+    """Выполняет collect_exact/collect_similar в отдельном потоке."""
+    progress = pyqtSignal(str, object, str)   # (label, found|None, kind)
+    finished_rows = pyqtSignal(list, str)     # (rows, kind)
+    error = pyqtSignal(str)
+
+    def __init__(self, name: str, kind: str, parent=None):
+        super().__init__(parent)
+        self.name = name
+        self.kind = kind  # "exact" | "similar"
+
+    def run(self):
+        try:
+            def cb(label, found, kind):
+                self.progress.emit(label, found, kind)
+            if self.kind == "exact":
+                rows = collect_exact(self.name, progress=cb)
+            else:
+                rows = collect_similar(self.name, progress=cb)
+            self.finished_rows.emit(rows, self.kind)
+        except Exception as e:
+            self.error.emit(str(e))
+
+
 class PkgCard(QFrame):
+    """Карточка пакета в списке."""
     def __init__(self, entry, parent=None):
         super().__init__(parent)
         self.entry = entry
         self.setFixedHeight(64)
+
         layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 8, 12, 8)
         layout.setSpacing(10)
+
         icon_map = {"installed": "✅", "available": "📦", "similar": "🔎"}
         self.icon = QLabel(icon_map.get(entry.status, "•"))
         self.icon.setStyleSheet("font-size: 18px; background: transparent;")
         self.icon.setFixedWidth(28)
         layout.addWidget(self.icon)
+
         text_layout = QVBoxLayout()
         text_layout.setSpacing(2)
         self.name = QLabel(entry.pkg_id)
@@ -123,11 +160,13 @@ class PkgCard(QFrame):
         text_layout.addWidget(self.name)
         text_layout.addWidget(self.src)
         layout.addLayout(text_layout, 1)
+
         self.badge = QLabel(entry.status)
         self.badge.setAlignment(Qt.AlignCenter)
         self.badge.setFixedHeight(22)
         self.badge.setStyleSheet(self._badge_style(entry.status))
         layout.addWidget(self.badge)
+
         self.set_selected(False)
 
     def set_selected(self, selected):
@@ -159,6 +198,7 @@ class PkgCard(QFrame):
             border: none;
         """
 
+
 class MainWindow(QWidget):
     def __init__(self):
         super().__init__()
@@ -173,6 +213,7 @@ class MainWindow(QWidget):
         self._spin_idx = 0
         self._spin_timer = QTimer(self)
         self._spin_timer.timeout.connect(self._spin_tick)
+        self._worker = None
         self._build_ui()
         self.setStyleSheet(DARK_QSS)
 
@@ -180,6 +221,7 @@ class MainWindow(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 18, 18, 18)
         root.setSpacing(12)
+
         header = QHBoxLayout()
         title = QLabel("pkgi")
         title.setObjectName("title")
@@ -335,72 +377,51 @@ class MainWindow(QWidget):
             cursor.insertText("")
         self.log.setTextCursor(cursor)
 
-    # ─── Поиск ─────────────────────────────────────────────
+    # ─── Запуск поиска (в фоне) ────────────────────────────
+    def _start_worker(self, name: str, kind: str):
+        if self._worker is not None and self._worker.isRunning():
+            return
+        self.progress.setVisible(True)
+        self._set_busy(True)
+        self._worker = SearchWorker(name, kind, self)
+        self._worker.progress.connect(self._on_progress)
+        self._worker.finished_rows.connect(self._on_finished)
+        self._worker.error.connect(self._on_error)
+        self._worker.start()
+
+    def _set_busy(self, busy: bool):
+        # Кнопку поиска блокируем, чтобы не запускать два поиска одновременно.
+        # Остальное (список, детали, лог, «Показать похожие») остаётся доступным.
+        self.btn_search.setEnabled(not busy)
+        self.search_edit.setEnabled(True)  # можно редактировать запрос
+        if busy:
+            self.similar_cb.setEnabled(False)
+        else:
+            self.similar_cb.setEnabled(
+                bool(self.similar_rows) or bool(self.exact_rows and len(self.search_edit.text().strip()) >= 3)
+            )
+
     def do_search(self):
         name = self.search_edit.text().strip()
         if not name:
             return
         self.log.appendPlainText(f"Поиск: {name}")
-        self.progress.setVisible(True)
-        QApplication.processEvents()
-
-        try:
-            self.exact_rows = collect_exact(name, progress=self._on_progress)
-        finally:
-            self.progress.setVisible(False)
-
-        self.similar_rows = []
-        self.show_similar = False
-        self.similar_cb.setChecked(False)
-
-        if self.exact_rows:
-            # Точные есть — похожие не ищем сразу.
-            # Кнопка «Показать похожие» активна (проверим наличие похожих лениво).
-            self.similar_cb.setEnabled(len(name) >= 3)
-            self.refresh_list()
-        else:
-            # Точных нет — сразу ищем похожие
-            self.log.appendPlainText("Точных совпадений нет — ищем похожие…")
-            self.progress.setVisible(True)
-            QApplication.processEvents()
-            try:
-                self.similar_rows = collect_similar(name, progress=self._on_progress)
-            finally:
-                self.progress.setVisible(False)
-            self.similar_cb.setEnabled(bool(self.similar_rows))
-            if not self.similar_rows:
-                self.log.appendPlainText(f"❌ Ничего не найдено: {name}")
-                self.list_widget.clear()
-                self._clear_details()
-                return
-            self.show_similar = True
-            self.similar_cb.setChecked(True)
-            self.refresh_list()
+        self._start_worker(name, "exact")
 
     def on_toggle_similar(self, checked: bool):
-        """Нажатие на «Показать похожие»."""
         if checked and not self.similar_rows:
             name = self.search_edit.text().strip()
             if not name:
                 self.similar_cb.setChecked(False)
                 return
             self.log.appendPlainText("🔍 Поиск похожих…")
-            self.progress.setVisible(True)
-            QApplication.processEvents()
-            try:
-                self.similar_rows = collect_similar(name, progress=self._on_progress)
-            finally:
-                self.progress.setVisible(False)
-            if not self.similar_rows:
-                self.log.appendPlainText("Похожих не найдено.")
-                self.similar_cb.setChecked(False)
-                self.similar_cb.setEnabled(False)
-                return
+            self._start_worker(name, "similar")
+            return
         self.show_similar = checked
         self.refresh_list()
 
+    # ─── Колбэки из потока ─────────────────────────────────
     def _on_progress(self, label: str, found, kind: str):
-        """kind: 'exact' | 'similar'"""
         prefix = "Поиск в" if kind == "exact" else "Похожие в"
         if found is None:
             self.log.appendPlainText("")
@@ -408,6 +429,44 @@ class MainWindow(QWidget):
         else:
             chk = "✔" if found > 0 else "✖"
             self._stop_spin(f"  {chk} {label} — найдено: {found}")
+
+    def _on_finished(self, rows, kind: str):
+        self.progress.setVisible(False)
+        self._set_busy(False)
+        if kind == "exact":
+            self.exact_rows = rows
+            self.similar_rows = []
+            self.show_similar = False
+            self.similar_cb.setChecked(False)
+            if self.exact_rows:
+                # Точные есть — похожие не ищем; кнопка активна, если имя >= 3
+                name = self.search_edit.text().strip()
+                self.similar_cb.setEnabled(len(name) >= 3)
+                self.refresh_list()
+            else:
+                # Точных нет — сразу ищем похожие
+                self.log.appendPlainText("Точных совпадений нет — ищем похожие…")
+                self._start_worker(self.search_edit.text().strip(), "similar")
+        else:
+            self.similar_rows = rows
+            if self.similar_rows:
+                self.show_similar = True
+                self.similar_cb.setChecked(True)
+                self.similar_cb.setEnabled(True)
+                self.refresh_list()
+            else:
+                self.log.appendPlainText("Похожих не найдено.")
+                self.similar_cb.setChecked(False)
+                self.similar_cb.setEnabled(False)
+                if not self.exact_rows:
+                    self.log.appendPlainText(f"❌ Ничего не найдено: {self.search_edit.text().strip()}")
+                    self.list_widget.clear()
+                    self._clear_details()
+
+    def _on_error(self, msg: str):
+        self.progress.setVisible(False)
+        self._set_busy(False)
+        self.log.appendPlainText(f"❌ Ошибка: {msg}")
 
     # ─── Список ────────────────────────────────────────────
     def refresh_list(self):
