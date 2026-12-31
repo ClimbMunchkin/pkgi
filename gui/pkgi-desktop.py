@@ -133,26 +133,43 @@ class SearchWorker(QThread):
 
 
 class ExecWorker(QThread):
-    """Выполняет команду установки/удаления в отдельном потоке."""
-    output = pyqtSignal(str)
-    output_err = pyqtSignal(str)
+    """Выполняет команду установки/удаления, читая вывод построчно."""
+    line = pyqtSignal(str)
     finished_code = pyqtSignal(int)
     error = pyqtSignal(str)
 
     def __init__(self, cmd: list[str], parent=None):
         super().__init__(parent)
         self.cmd = cmd
+        self._proc = None
+        self._cancelled = False
 
     def run(self):
         try:
-            proc = subprocess.run(self.cmd, capture_output=True, text=True)
-            if proc.stdout:
-                self.output.emit(proc.stdout)
-            if proc.stderr:
-                self.output_err.emit(proc.stderr)
-            self.finished_code.emit(proc.returncode)
+            self._proc = subprocess.Popen(
+                self.cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                universal_newlines=True,
+            )
+            for line in self._proc.stdout:
+                if self._cancelled:
+                    break
+                self.line.emit(line.rstrip())
+            self._proc.wait()
+            self.finished_code.emit(self._proc.returncode)
         except Exception as e:
             self.error.emit(str(e))
+
+    def cancel(self):
+        self._cancelled = True
+        if self._proc and self._proc.poll() is None:
+            try:
+                self._proc.terminate()
+            except Exception:
+                pass
 
 
 class PkgCard(QFrame):
@@ -239,6 +256,7 @@ class MainWindow(QWidget):
         self._busy = False
         self._exec_worker = None
         self._exec_busy = False
+        self._exec_verb = ""
         self._build_ui()
         self.setStyleSheet(DARK_QSS)
 
@@ -267,8 +285,7 @@ class MainWindow(QWidget):
         search_row.addWidget(self.btn_search)
         root.addLayout(search_row)
 
-        # Тонкий прогресс-бар в зарезервированном слоте (2 px),
-        # чтобы появление/исчезновение не сдвигало разметку.
+        # Тонкий прогресс-бар в зарезервированном слоте (2 px)
         progress_slot = QWidget()
         progress_slot.setFixedHeight(2)
         progress_slot.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -295,7 +312,7 @@ class MainWindow(QWidget):
         similar_row.addStretch()
         root.addLayout(similar_row)
 
-        # Основная область: вертикальный splitter (верх — результаты, низ — лог)
+        # Основная область: вертикальный splitter
         v_splitter = QSplitter(Qt.Vertical)
         v_splitter.setChildrenCollapsible(False)
         v_splitter.setHandleWidth(6)
@@ -484,8 +501,6 @@ class MainWindow(QWidget):
             self._stop_spin(f"  {chk} {label} — найдено: {found}")
 
     def _on_finished(self, rows, kind: str):
-        # Сбрасываем _busy ДО любых действий — чтобы можно было сразу
-        # запустить следующий worker (exact → similar).
         self._busy = False
         self.progress.setVisible(False)
         self._set_busy(False)
@@ -603,7 +618,7 @@ class MainWindow(QWidget):
             QApplication.clipboard().setText(cmd)
             self.log.appendPlainText("📋 Команда скопирована.")
 
-    # ─── Выполнение команды (в фоне) ───────────────────────
+    # ─── Выполнение команды (в фоне, построчный вывод) ─────
     def execute_selected(self):
         if not self._current or self._exec_busy:
             return
@@ -621,21 +636,25 @@ class MainWindow(QWidget):
                 return
             run_cmd = ["pkexec"] + cmd[1:]
 
-        self.log.appendPlainText(f"$ {' '.join(run_cmd)}")
         self._exec_busy = True
+        self._exec_verb = "Удаление" if action == "Удалить" else "Установка"
         self.btn_exec.setEnabled(False)
         self.btn_search.setEnabled(False)
         self.progress.setVisible(True)
 
+        self.log.appendPlainText("")
+        self.log.appendPlainText(f"$ {' '.join(run_cmd)}")
+        self.log.appendPlainText(f"⏳ {self._exec_verb}: {r.pkg_id}…")
+
         self._exec_worker = ExecWorker(run_cmd, self)
-        self._exec_worker.output.connect(self._on_exec_output)
-        self._exec_worker.output_err.connect(self._on_exec_output)
+        self._exec_worker.line.connect(self._on_exec_output)
         self._exec_worker.finished_code.connect(self._on_exec_finished)
         self._exec_worker.error.connect(self._on_exec_error)
         self._exec_worker.start()
 
     def _on_exec_output(self, text: str):
-        self.log.appendPlainText(text.rstrip())
+        if text.strip():
+            self.log.appendPlainText(f"  {text}")
 
     def _on_exec_finished(self, code: int):
         self._exec_busy = False
