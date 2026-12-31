@@ -119,14 +119,15 @@ SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 class SearchWorker(QThread):
     """Выполняет collect_exact/collect_similar в отдельном потоке."""
-    progress = pyqtSignal(str, object, str)
-    finished_rows = pyqtSignal(list, str)
+    progress = pyqtSignal(str, object, str)   # (label, found|None, kind)
+    finished_rows = pyqtSignal(list, str)     # (rows, kind)
+    cancelled = pyqtSignal()                  # отмена
     error = pyqtSignal(str)
 
     def __init__(self, name: str, kind: str, parent=None):
         super().__init__(parent)
         self.name = name
-        self.kind = kind
+        self.kind = kind  # "exact" | "similar"
         self._cancelled = False
 
     def cancel(self):
@@ -141,10 +142,14 @@ class SearchWorker(QThread):
                 rows = collect_exact(self.name, progress=cb, should_stop=should_stop)
             else:
                 rows = collect_similar(self.name, progress=cb, should_stop=should_stop)
-            if not self._cancelled:
+            if self._cancelled:
+                self.cancelled.emit()
+            else:
                 self.finished_rows.emit(rows, self.kind)
         except Exception as e:
-            if not self._cancelled:
+            if self._cancelled:
+                self.cancelled.emit()
+            else:
                 self.error.emit(str(e))
 
 
@@ -307,7 +312,7 @@ class MainWindow(QWidget):
         self.btn_cancel = QPushButton("Отменить")
         self.btn_cancel.setObjectName("cancel")
         self.btn_cancel.setVisible(False)
-        self.btn_cancel.clicked.connect(self.cancel_exec)
+        self.btn_cancel.clicked.connect(self.cancel_current)
         search_row.addWidget(self.search_edit, 1)
         search_row.addWidget(self.btn_search)
         search_row.addWidget(self.btn_cancel)
@@ -485,11 +490,14 @@ class MainWindow(QWidget):
         if self._busy:
             return
         self._busy = True
+        self.btn_cancel.setVisible(True)
+        self.btn_cancel.setEnabled(True)
         self.progress.setVisible(True)
         self._set_busy(True)
         self._worker = SearchWorker(name, kind, self)
         self._worker.progress.connect(self._on_progress)
         self._worker.finished_rows.connect(self._on_finished)
+        self._worker.cancelled.connect(self._on_search_cancelled)
         self._worker.error.connect(self._on_error)
         self._worker.start()
 
@@ -546,6 +554,8 @@ class MainWindow(QWidget):
     def _on_finished(self, rows, kind: str):
         self._busy = False
         self.progress.setVisible(False)
+        if not self._exec_busy:
+            self.btn_cancel.setVisible(False)
         self._set_busy(False)
         if kind == "exact":
             self.exact_rows = rows
@@ -576,9 +586,19 @@ class MainWindow(QWidget):
                     self.list_widget.clear()
                     self._clear_details()
 
+    def _on_search_cancelled(self):
+        self._busy = False
+        self.progress.setVisible(False)
+        if not self._exec_busy:
+            self.btn_cancel.setVisible(False)
+        self._set_busy(False)
+        self.log.appendPlainText("⏹ Поиск отменён.")
+
     def _on_error(self, msg: str):
         self._busy = False
         self.progress.setVisible(False)
+        if not self._exec_busy:
+            self.btn_cancel.setVisible(False)
         self._set_busy(False)
         self.log.appendPlainText(f"❌ Ошибка: {msg}")
 
@@ -747,12 +767,16 @@ class MainWindow(QWidget):
         self._exec_worker.error.connect(self._on_exec_error)
         self._exec_worker.start()
 
-    def cancel_exec(self):
-        if not self._exec_busy or self._exec_worker is None:
+    def cancel_current(self):
+        """Кнопка «Отменить»: работает и для поиска, и для выполнения."""
+        if self._exec_busy and self._exec_worker is not None:
+            self.log.appendPlainText("⏹ Отмена выполнения…")
+            self.btn_cancel.setEnabled(False)
+            self._exec_worker.cancel()
             return
-        self.log.appendPlainText("⏹ Отмена…")
-        self.btn_cancel.setEnabled(False)
-        self._exec_worker.cancel()
+        if self._busy and self._worker is not None:
+            self.log.appendPlainText("⏹ Отмена поиска… (ожидание завершения текущего запроса)")
+            self._worker.cancel()
 
     def _on_exec_output(self, text: str):
         if text.strip():
