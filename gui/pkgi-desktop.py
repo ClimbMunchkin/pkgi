@@ -222,7 +222,7 @@ class MainWindow(QWidget):
         root.setContentsMargins(18, 18, 18, 18)
         root.setSpacing(12)
 
-        # Подзаголовок (без названия — оно в заголовке окна)
+        # Подзаголовок (название — в заголовке окна)
         header = QHBoxLayout()
         subtitle = QLabel("Установка и удаление пакетов: apt · snap · flatpak")
         subtitle.setObjectName("subtitle")
@@ -365,6 +365,7 @@ class MainWindow(QWidget):
         self._spinning = True
         self._spin_label = label
         self._spin_idx = 0
+        self.log.appendPlainText(f"  {label}")
         self._spin_timer.start(80)
         self._spin_tick()
 
@@ -377,7 +378,7 @@ class MainWindow(QWidget):
         cursor.movePosition(cursor.End)
         cursor.select(cursor.LineUnderCursor)
         cursor.removeSelectedText()
-        cursor.insertText(f"{ch} {self._spin_label}")
+        cursor.insertText(f"  {ch} {self._spin_label}")
         self.log.setTextCursor(cursor)
 
     def _stop_spin(self, final: str = ""):
@@ -388,7 +389,7 @@ class MainWindow(QWidget):
         cursor.select(cursor.LineUnderCursor)
         cursor.removeSelectedText()
         if final:
-            cursor.insertText(final + "\n")
+            cursor.insertText(final)
         else:
             cursor.insertText("")
         self.log.setTextCursor(cursor)
@@ -407,8 +408,6 @@ class MainWindow(QWidget):
         self._worker.start()
 
     def _set_busy(self, busy: bool):
-        # Кнопку поиска блокируем, чтобы не запускать два поиска одновременно.
-        # Остальное (список, детали, лог, «Показать похожие») остаётся доступным.
         self.btn_search.setEnabled(not busy)
         self.search_edit.setEnabled(True)
         if busy:
@@ -423,6 +422,8 @@ class MainWindow(QWidget):
         name = self.search_edit.text().strip()
         if not name:
             return
+        if self.log.toPlainText().strip():
+            self.log.appendPlainText("")
         self.log.appendPlainText(f"Поиск: {name}")
         self._start_worker(name, "exact")
 
@@ -432,7 +433,8 @@ class MainWindow(QWidget):
             if not name:
                 self.similar_cb.setChecked(False)
                 return
-            self.log.appendPlainText("🔍 Поиск похожих…")
+            self.log.appendPlainText("")
+            self.log.appendPlainText("Похожие:")
             self._start_worker(name, "similar")
             return
         self.show_similar = checked
@@ -442,7 +444,6 @@ class MainWindow(QWidget):
     def _on_progress(self, label: str, found, kind: str):
         prefix = "Поиск в" if kind == "exact" else "Похожие в"
         if found is None:
-            self.log.appendPlainText("")
             self._start_spin(f"🔍 {prefix} {label}…")
         else:
             chk = "✔" if found > 0 else "✖"
@@ -464,6 +465,7 @@ class MainWindow(QWidget):
                 self.similar_cb.setEnabled(len(name) >= 3)
                 self.refresh_list()
             else:
+                self.log.appendPlainText("")
                 self.log.appendPlainText("Точных совпадений нет — ищем похожие…")
                 self._start_worker(self.search_edit.text().strip(), "similar")
         else:
