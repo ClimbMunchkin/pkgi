@@ -452,6 +452,15 @@ class MainWindow(QWidget):
         self.log.appendPlainText(f"Поиск: {name}")
         self._start_worker(name, "exact")
 
+    def refresh_search(self):
+        """Повторный поиск для обновления статуса после установки/удаления."""
+        name = self.search_edit.text().strip()
+        if not name:
+            return
+        self.log.appendPlainText("")
+        self.log.appendPlainText(f"Обновление списка: {name}")
+        self._start_worker(name, "exact")
+
     def on_toggle_similar(self, checked: bool):
         if checked and not self.similar_rows:
             name = self.search_edit.text().strip()
@@ -635,7 +644,7 @@ class MainWindow(QWidget):
         self.btn_search.setEnabled(True)
         if code == 0:
             self.log.appendPlainText("✅ Готово")
-            self.do_search()
+            self.refresh_search()
         else:
             self.log.appendPlainText(f"❌ Код возврата: {code}")
             QMessageBox.warning(
