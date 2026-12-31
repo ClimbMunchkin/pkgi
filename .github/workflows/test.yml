@@ -13,7 +13,7 @@ jobs:
       matrix:
         ubuntu: [ "22.04", "24.04", "26.04" ]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Сделать скрипты исполняемыми
         run: chmod +x pkgi tests/test-pkgi.sh
