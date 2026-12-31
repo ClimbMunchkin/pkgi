@@ -212,23 +212,28 @@ def check_flatpak_similar(name: str, limit: int = 5) -> list[PkgEntry]:
             break
     return out
 
-def collect_exact(name: str, progress=None) -> list[PkgEntry]:
-    """Только точные совпадения (installed/available)."""
+def collect_exact(name: str, progress=None, should_stop=None) -> list[PkgEntry]:
+    """Только точные совпадения (installed/available).
+    should_stop — необязательный колбэк; если вернёт True, цикл прервётся."""
     rows: list[PkgEntry] = []
     for label, fn in (
         ("APT", check_apt_exact),
         ("SNAP", check_snap_exact),
         ("FLATPAK", check_flatpak_exact),
     ):
+        if should_stop and should_stop():
+            return rows
         if progress:
             progress(label, None, "exact")
         res = fn(name)
         rows.extend(res)
         if progress:
             progress(label, len(res), "exact")
+        if should_stop and should_stop():
+            return rows
     return rows
 
-def collect_similar(name: str, limit: int = 5, progress=None) -> list[PkgEntry]:
+def collect_similar(name: str, limit: int = 5, progress=None, should_stop=None) -> list[PkgEntry]:
     """Похожие пакеты (similar + installed, если похожий уже стоит)."""
     rows: list[PkgEntry] = []
     for label, fn in (
@@ -236,10 +241,14 @@ def collect_similar(name: str, limit: int = 5, progress=None) -> list[PkgEntry]:
         ("SNAP", check_snap_similar),
         ("FLATPAK", check_flatpak_similar),
     ):
+        if should_stop and should_stop():
+            return rows
         if progress:
             progress(label, None, "similar")
         res = fn(name, limit)
         rows.extend(res)
         if progress:
             progress(label, len(res), "similar")
+        if should_stop and should_stop():
+            return rows
     return rows

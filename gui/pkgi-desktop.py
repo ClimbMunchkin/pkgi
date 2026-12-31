@@ -119,18 +119,25 @@ class SearchWorker(QThread):
         super().__init__(parent)
         self.name = name
         self.kind = kind  # "exact" | "similar"
+        self._cancelled = False
+
+    def cancel(self):
+        self._cancelled = True
 
     def run(self):
         try:
             def cb(label, found, kind):
                 self.progress.emit(label, found, kind)
+            should_stop = lambda: self._cancelled
             if self.kind == "exact":
-                rows = collect_exact(self.name, progress=cb)
+                rows = collect_exact(self.name, progress=cb, should_stop=should_stop)
             else:
-                rows = collect_similar(self.name, progress=cb)
-            self.finished_rows.emit(rows, self.kind)
+                rows = collect_similar(self.name, progress=cb, should_stop=should_stop)
+            if not self._cancelled:
+                self.finished_rows.emit(rows, self.kind)
         except Exception as e:
-            self.error.emit(str(e))
+            if not self._cancelled:
+                self.error.emit(str(e))
 
 
 class ExecWorker(QThread):
@@ -782,7 +789,8 @@ class MainWindow(QWidget):
                 self._exec_worker.cancel()
                 self._exec_worker.wait(2000)
         if self._busy and self._worker is not None:
-            self._worker.wait(1000)
+            self._worker.cancel()
+            self._worker.wait(5000)
         event.accept()
 
 if __name__ == "__main__":
