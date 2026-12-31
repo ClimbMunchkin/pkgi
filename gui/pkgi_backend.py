@@ -42,9 +42,9 @@ def _apt_version(pkg: str, installed: bool) -> str:
             return line.split(":", 1)[1].strip()
     return ""
 
-def check_apt(name: str, limit: int = 5) -> list[PkgEntry]:
+# --- APT ---
+def check_apt_exact(name: str) -> list[PkgEntry]:
     out: list[PkgEntry] = []
-    # установлен?
     if _apt_installed(name):
         ver = _apt_version(name, True)
         note = ""
@@ -56,15 +56,16 @@ def check_apt(name: str, limit: int = 5) -> list[PkgEntry]:
                             ["sudo", "apt", "remove", name],
                             note=note))
         return out
-    # доступен?
     if _run(["apt-cache", "show", name]).strip():
         ver = _apt_version(name, False)
         out.append(PkgEntry("APT", "available", name, ver,
                             ["sudo", "apt", "install", name], None))
-        return out
-    # похожие
+    return out
+
+def check_apt_similar(name: str, limit: int = 5) -> list[PkgEntry]:
     if len(name) < 3:
-        return out
+        return []
+    out: list[PkgEntry] = []
     pkgs = [p for p in _run(["apt-cache", "pkgnames"]).splitlines()
             if name.lower() in p.lower() and p != name][:limit]
     for pkg in pkgs:
@@ -84,7 +85,8 @@ def check_apt(name: str, limit: int = 5) -> list[PkgEntry]:
                                 ["sudo", "apt", "install", pkg], None))
     return out
 
-def check_snap(name: str, limit: int = 5) -> list[PkgEntry]:
+# --- Snap ---
+def check_snap_exact(name: str) -> list[PkgEntry]:
     if not shutil.which("snap"):
         return []
     out: list[PkgEntry] = []
@@ -93,7 +95,6 @@ def check_snap(name: str, limit: int = 5) -> list[PkgEntry]:
         parts = line.split()
         if parts:
             installed_names.add(parts[0])
-    # точное установленное
     if name in installed_names:
         ver = ""
         for line in _run(["snap", "list", name]).splitlines()[1:]:
@@ -107,38 +108,62 @@ def check_snap(name: str, limit: int = 5) -> list[PkgEntry]:
         return out
     if len(name) < 3:
         return out
-    found = _run(["snap", "find", name]).splitlines()[1:]
-    for line in found[:limit]:
+    for line in _run(["snap", "find", name]).splitlines()[1:]:
         parts = line.split()
         if not parts:
             continue
         pkg, ver = parts[0], parts[1] if len(parts) > 1 else ""
+        if pkg == name:
+            out.append(PkgEntry("SNAP", "available", pkg, ver,
+                                ["sudo", "snap", "install", pkg], None))
+            break
+    return out
+
+def check_snap_similar(name: str, limit: int = 5) -> list[PkgEntry]:
+    if not shutil.which("snap") or len(name) < 3:
+        return []
+    out: list[PkgEntry] = []
+    installed_names = set()
+    for line in _run(["snap", "list"]).splitlines()[1:]:
+        parts = line.split()
+        if parts:
+            installed_names.add(parts[0])
+    for line in _run(["snap", "find", name]).splitlines()[1:]:
+        parts = line.split()
+        if not parts:
+            continue
+        pkg, ver = parts[0], parts[1] if len(parts) > 1 else ""
+        if pkg == name:
+            continue
         if pkg in installed_names:
             out.append(PkgEntry("SNAP", "installed", pkg, ver,
                                 ["sudo", "snap", "install", pkg],
                                 ["sudo", "snap", "remove", pkg]))
-        elif pkg == name:
-            out.append(PkgEntry("SNAP", "available", pkg, ver,
-                                ["sudo", "snap", "install", pkg], None))
         else:
             out.append(PkgEntry("SNAP", "similar", pkg, ver,
                                 ["sudo", "snap", "install", pkg], None))
+        if len(out) >= limit:
+            break
     return out
 
-def check_flatpak(name: str, limit: int = 5) -> list[PkgEntry]:
-    if not shutil.which("flatpak"):
-        return []
-    out: list[PkgEntry] = []
-    low = name.lower()
-    installed_apps = {}
+# --- Flatpak ---
+def _flatpak_installed() -> dict[str, str]:
+    res: dict[str, str] = {}
     for line in _run(["flatpak", "list", "--app",
                       "--columns=application,version"]).splitlines():
         if "\t" not in line:
             continue
         app, ver = line.split("\t", 1)
-        installed_apps[app] = ver
-    # точное установленное
-    for app, ver in installed_apps.items():
+        res[app] = ver
+    return res
+
+def check_flatpak_exact(name: str) -> list[PkgEntry]:
+    if not shutil.which("flatpak"):
+        return []
+    out: list[PkgEntry] = []
+    low = name.lower()
+    installed = _flatpak_installed()
+    for app, ver in installed.items():
         last = app.split(".")[-1].lower()
         if app.lower() == low or last == low:
             out.append(PkgEntry("FLATPAK", "installed", app, ver,
@@ -148,34 +173,73 @@ def check_flatpak(name: str, limit: int = 5) -> list[PkgEntry]:
         return out
     if len(name) < 3:
         return out
-    found = _run(["flatpak", "search", name,
-                  "--columns=application,version"]).splitlines()[:limit]
-    for line in found:
+    for line in _run(["flatpak", "search", name,
+                      "--columns=application,version"]).splitlines():
         if "\t" not in line:
             continue
         app, ver = line.split("\t", 1)
-        if low not in app.lower():
-            continue
-        if app in installed_apps:
-            out.append(PkgEntry("FLATPAK", "installed", app,
-                                installed_apps[app],
-                                ["flatpak", "install", app],
-                                ["flatpak", "uninstall", app]))
-            continue
         last = app.split(".")[-1].lower()
-        status = "available" if last == low else "similar"
-        out.append(PkgEntry("FLATPAK", status, app, ver,
-                            ["flatpak", "install", app], None))
+        if app.lower() == low or last == low:
+            out.append(PkgEntry("FLATPAK", "available", app, ver,
+                                ["flatpak", "install", app], None))
     return out
 
-def collect(name: str, limit: int = 5, progress=None) -> list[PkgEntry]:
-    """progress(src, found_count) — необязательный колбэк для спиннера."""
+def check_flatpak_similar(name: str, limit: int = 5) -> list[PkgEntry]:
+    if not shutil.which("flatpak") or len(name) < 3:
+        return []
+    out: list[PkgEntry] = []
+    low = name.lower()
+    installed = _flatpak_installed()
+    for line in _run(["flatpak", "search", name,
+                      "--columns=application,version"]).splitlines():
+        if "\t" not in line:
+            continue
+        app, ver = line.split("\t", 1)
+        last = app.split(".")[-1].lower()
+        if last == low:
+            continue
+        if low not in app.lower():
+            continue
+        if app in installed:
+            out.append(PkgEntry("FLATPAK", "installed", app,
+                                installed[app],
+                                ["flatpak", "install", app],
+                                ["flatpak", "uninstall", app]))
+        else:
+            out.append(PkgEntry("FLATPAK", "similar", app, ver,
+                                ["flatpak", "install", app], None))
+        if len(out) >= limit:
+            break
+    return out
+
+def collect_exact(name: str, progress=None) -> list[PkgEntry]:
+    """Только точные совпадения (installed/available)."""
     rows: list[PkgEntry] = []
-    for label, fn in (("APT", check_apt), ("SNAP", check_snap), ("FLATPAK", check_flatpak)):
+    for label, fn in (
+        ("APT", check_apt_exact),
+        ("SNAP", check_snap_exact),
+        ("FLATPAK", check_flatpak_exact),
+    ):
         if progress:
-            progress(label, None)
+            progress(label, None, "exact")
+        res = fn(name)
+        rows.extend(res)
+        if progress:
+            progress(label, len(res), "exact")
+    return rows
+
+def collect_similar(name: str, limit: int = 5, progress=None) -> list[PkgEntry]:
+    """Похожие пакеты (similar + installed, если похожий уже стоит)."""
+    rows: list[PkgEntry] = []
+    for label, fn in (
+        ("APT", check_apt_similar),
+        ("SNAP", check_snap_similar),
+        ("FLATPAK", check_flatpak_similar),
+    ):
+        if progress:
+            progress(label, None, "similar")
         res = fn(name, limit)
         rows.extend(res)
         if progress:
-            progress(label, len(res))
+            progress(label, len(res), "similar")
     return rows

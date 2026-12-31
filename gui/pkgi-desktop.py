@@ -11,11 +11,7 @@ from PyQt5.QtWidgets import (
 )
 from PyQt5.QtCore import Qt, QSize, QTimer
 
-from pkgi_backend import PkgEntry, collect
-
-# ==========================================
-# ИНТЕРФЕЙС (PyQt5)
-# ==========================================
+from pkgi_backend import PkgEntry, collect_exact, collect_similar
 
 DARK_QSS = """
 QWidget {
@@ -105,22 +101,18 @@ QSplitter::handle:hover { background-color: #4a7dff; }
 SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 class PkgCard(QFrame):
-    """Карточка пакета в списке."""
     def __init__(self, entry, parent=None):
         super().__init__(parent)
         self.entry = entry
         self.setFixedHeight(64)
-
         layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 8, 12, 8)
         layout.setSpacing(10)
-
         icon_map = {"installed": "✅", "available": "📦", "similar": "🔎"}
         self.icon = QLabel(icon_map.get(entry.status, "•"))
         self.icon.setStyleSheet("font-size: 18px; background: transparent;")
         self.icon.setFixedWidth(28)
         layout.addWidget(self.icon)
-
         text_layout = QVBoxLayout()
         text_layout.setSpacing(2)
         self.name = QLabel(entry.pkg_id)
@@ -131,13 +123,11 @@ class PkgCard(QFrame):
         text_layout.addWidget(self.name)
         text_layout.addWidget(self.src)
         layout.addLayout(text_layout, 1)
-
         self.badge = QLabel(entry.status)
         self.badge.setAlignment(Qt.AlignCenter)
         self.badge.setFixedHeight(22)
         self.badge.setStyleSheet(self._badge_style(entry.status))
         layout.addWidget(self.badge)
-
         self.set_selected(False)
 
     def set_selected(self, selected):
@@ -174,7 +164,6 @@ class MainWindow(QWidget):
         super().__init__()
         self.setWindowTitle("pkgi — менеджер пакетов")
         self.resize(1000, 720)
-        self.all_rows = []
         self.exact_rows = []
         self.similar_rows = []
         self.show_similar = False
@@ -191,8 +180,6 @@ class MainWindow(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 18, 18, 18)
         root.setSpacing(12)
-
-        # Заголовок
         header = QHBoxLayout()
         title = QLabel("pkgi")
         title.setObjectName("title")
@@ -204,7 +191,6 @@ class MainWindow(QWidget):
         header.addStretch()
         root.addLayout(header)
 
-        # Поиск
         search_row = QHBoxLayout()
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText("Введите имя пакета (например, gimp, telegram)…")
@@ -216,33 +202,27 @@ class MainWindow(QWidget):
         search_row.addWidget(self.btn_search)
         root.addLayout(search_row)
 
-        # Прогресс
         self.progress = QProgressBar()
         self.progress.setRange(0, 0)
         self.progress.setVisible(False)
         root.addWidget(self.progress)
 
-        # Чекбокс «похожие»
         similar_row = QHBoxLayout()
         self.similar_cb = QPushButton("Показать похожие")
         self.similar_cb.setCheckable(True)
         self.similar_cb.setEnabled(False)
-        self.similar_cb.toggled.connect(self.refresh_list)
+        self.similar_cb.toggled.connect(self.on_toggle_similar)
         similar_row.addWidget(self.similar_cb)
         similar_row.addStretch()
         root.addLayout(similar_row)
 
-        # Основная область: вертикальный splitter (верх — результаты, низ — лог)
         v_splitter = QSplitter(Qt.Vertical)
         v_splitter.setChildrenCollapsible(False)
         v_splitter.setHandleWidth(6)
-
-        # Верх: горизонтальный splitter (список + детали)
         h_splitter = QSplitter(Qt.Horizontal)
         h_splitter.setChildrenCollapsible(False)
         h_splitter.setHandleWidth(6)
 
-        # Левая часть: список
         left = QWidget()
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(0, 0, 0, 0)
@@ -256,13 +236,11 @@ class MainWindow(QWidget):
         left_layout.addWidget(self.list_widget, 1)
         h_splitter.addWidget(left)
 
-        # Правая часть: детали
         right = QFrame()
         right.setObjectName("card")
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(16, 16, 16, 16)
         right_layout.setSpacing(10)
-
         self.detail_icon = QLabel("•")
         self.detail_icon.setStyleSheet("font-size: 28px;")
         self.detail_name = QLabel("Выберите пакет")
@@ -272,7 +250,6 @@ class MainWindow(QWidget):
         self.detail_note = QLabel("")
         self.detail_note.setWordWrap(True)
         self.detail_note.setStyleSheet("color: #ffb86c; font-size: 12px;")
-
         right_layout.addWidget(self.detail_icon)
         right_layout.addWidget(self.detail_name)
         right_layout.addWidget(self.detail_meta)
@@ -281,7 +258,6 @@ class MainWindow(QWidget):
         cmd_label = QLabel("КОМАНДА")
         cmd_label.setObjectName("section")
         right_layout.addWidget(cmd_label)
-
         self.cmd_view = QPlainTextEdit()
         self.cmd_view.setReadOnly(True)
         self.cmd_view.setFixedHeight(80)
@@ -299,18 +275,15 @@ class MainWindow(QWidget):
         btn_row.addWidget(self.btn_exec)
         right_layout.addLayout(btn_row)
         right_layout.addStretch()
-
         h_splitter.addWidget(right)
         h_splitter.setSizes([520, 420])
 
-        # Верхняя часть: результаты
         top_widget = QWidget()
         top_layout = QVBoxLayout(top_widget)
         top_layout.setContentsMargins(0, 0, 0, 0)
         top_layout.addWidget(h_splitter, 1)
         top_widget.setMinimumHeight(180)
 
-        # Нижняя часть: лог
         bottom_widget = QWidget()
         bottom_layout = QVBoxLayout(bottom_widget)
         bottom_layout.setContentsMargins(0, 0, 0, 0)
@@ -327,7 +300,6 @@ class MainWindow(QWidget):
         v_splitter.addWidget(top_widget)
         v_splitter.addWidget(bottom_widget)
         v_splitter.setSizes([460, 180])
-
         root.addWidget(v_splitter, 1)
 
     # ─── Спиннер в логе ────────────────────────────────────
@@ -368,41 +340,80 @@ class MainWindow(QWidget):
         name = self.search_edit.text().strip()
         if not name:
             return
-
         self.log.appendPlainText(f"Поиск: {name}")
         self.progress.setVisible(True)
         QApplication.processEvents()
 
         try:
-            self.all_rows = collect(name, progress=self._on_progress)
+            self.exact_rows = collect_exact(name, progress=self._on_progress)
         finally:
             self.progress.setVisible(False)
 
-        self.exact_rows = [r for r in self.all_rows if r.status != "similar"]
-        self.similar_rows = [r for r in self.all_rows if r.status == "similar"]
+        self.similar_rows = []
         self.show_similar = False
         self.similar_cb.setChecked(False)
-        self.similar_cb.setEnabled(bool(self.similar_rows))
 
-        if not self.all_rows:
-            self.log.appendPlainText(f"❌ Ничего не найдено: {name}")
-            self.list_widget.clear()
-            self._clear_details()
-            return
+        if self.exact_rows:
+            # Точные есть — похожие не ищем сразу.
+            # Кнопка «Показать похожие» активна (проверим наличие похожих лениво).
+            self.similar_cb.setEnabled(len(name) >= 3)
+            self.refresh_list()
+        else:
+            # Точных нет — сразу ищем похожие
+            self.log.appendPlainText("Точных совпадений нет — ищем похожие…")
+            self.progress.setVisible(True)
+            QApplication.processEvents()
+            try:
+                self.similar_rows = collect_similar(name, progress=self._on_progress)
+            finally:
+                self.progress.setVisible(False)
+            self.similar_cb.setEnabled(bool(self.similar_rows))
+            if not self.similar_rows:
+                self.log.appendPlainText(f"❌ Ничего не найдено: {name}")
+                self.list_widget.clear()
+                self._clear_details()
+                return
+            self.show_similar = True
+            self.similar_cb.setChecked(True)
+            self.refresh_list()
+
+    def on_toggle_similar(self, checked: bool):
+        """Нажатие на «Показать похожие»."""
+        if checked and not self.similar_rows:
+            name = self.search_edit.text().strip()
+            if not name:
+                self.similar_cb.setChecked(False)
+                return
+            self.log.appendPlainText("🔍 Поиск похожих…")
+            self.progress.setVisible(True)
+            QApplication.processEvents()
+            try:
+                self.similar_rows = collect_similar(name, progress=self._on_progress)
+            finally:
+                self.progress.setVisible(False)
+            if not self.similar_rows:
+                self.log.appendPlainText("Похожих не найдено.")
+                self.similar_cb.setChecked(False)
+                self.similar_cb.setEnabled(False)
+                return
+        self.show_similar = checked
         self.refresh_list()
 
-    def _on_progress(self, label: str, found):
+    def _on_progress(self, label: str, found, kind: str):
+        """kind: 'exact' | 'similar'"""
+        prefix = "Поиск в" if kind == "exact" else "Похожие в"
         if found is None:
             self.log.appendPlainText("")
-            self._start_spin(f"🔍 Поиск в {label}…")
+            self._start_spin(f"🔍 {prefix} {label}…")
         else:
             chk = "✔" if found > 0 else "✖"
             self._stop_spin(f"  {chk} {label} — найдено: {found}")
 
     # ─── Список ────────────────────────────────────────────
     def refresh_list(self):
-        self.show_similar = self.similar_cb.isChecked()
-        rows = self.exact_rows + (self.similar_rows if self.show_similar else [])
+        rows = list(self.exact_rows)
+        if self.show_similar:
+            rows += self.similar_rows
         self.list_widget.clear()
         for r in rows:
             item = QListWidgetItem()
@@ -411,7 +422,6 @@ class MainWindow(QWidget):
             item.setSizeHint(QSize(card.sizeHint().width(), card.sizeHint().height() + 8))
             self.list_widget.addItem(item)
             self.list_widget.setItemWidget(item, card)
-
         self._clear_details()
         self._selected_card = None
 
@@ -427,17 +437,14 @@ class MainWindow(QWidget):
     def on_select(self, current, previous):
         if hasattr(self, "_selected_card") and self._selected_card:
             self._selected_card.set_selected(False)
-
         if current is None:
             self._clear_details()
             self._selected_card = None
             return
-
         card = self.list_widget.itemWidget(current)
         if card:
             card.set_selected(True)
             self._selected_card = card
-
         r = current.data(Qt.UserRole)
         if r.status == "installed":
             cmd = r.remove_cmd
@@ -449,15 +456,14 @@ class MainWindow(QWidget):
             action = "Установить"
             self.detail_icon.setText("📦")
             self.btn_exec.setObjectName("primary")
-
         self.btn_exec.setStyleSheet("")
         self.detail_name.setText(r.pkg_id)
         self.detail_meta.setText(f"{r.source}  •  версия {r.version or '—'}  •  {r.status}")
-
+        all_rows = self.exact_rows + self.similar_rows
         if r.note == "transitional":
             other_installed = any(
                 (e.status == "installed" and e.pkg_id != r.pkg_id)
-                for e in self.all_rows
+                for e in all_rows
             )
             if other_installed:
                 self.detail_note.setText(
@@ -471,7 +477,6 @@ class MainWindow(QWidget):
                 )
         else:
             self.detail_note.setText("")
-
         self.cmd_view.setPlainText(" ".join(cmd) if cmd else "—")
         self.btn_exec.setText(action)
         self.btn_exec.setEnabled(bool(cmd))
@@ -487,24 +492,20 @@ class MainWindow(QWidget):
         if not self._current:
             return
         r, cmd, action = self._current
-
         if QMessageBox.question(
             self, "Подтверждение",
             f"{action} {r.pkg_id}?\n\nКоманда:\n{' '.join(cmd)}"
         ) != QMessageBox.Yes:
             return
-
         run_cmd = cmd
         if cmd and cmd[0] == "sudo":
             if not shutil.which("pkexec"):
                 QMessageBox.critical(self, "Ошибка", "pkexec не найден. Установите policykit-1.")
                 return
             run_cmd = ["pkexec"] + cmd[1:]
-
         self.log.appendPlainText(f"$ {' '.join(run_cmd)}")
         self.progress.setVisible(True)
         QApplication.processEvents()
-
         try:
             proc = subprocess.run(run_cmd, capture_output=True, text=True)
             if proc.stdout:
