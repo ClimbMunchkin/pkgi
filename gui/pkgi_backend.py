@@ -167,8 +167,8 @@ def check_flatpak_exact(name: str) -> list[PkgEntry]:
         last = app.split(".")[-1].lower()
         if app.lower() == low or last == low:
             out.append(PkgEntry("FLATPAK", "installed", app, ver,
-                                ["flatpak", "install", "-y", app],
-                                ["flatpak", "uninstall", "-y", app]))
+                                ["flatpak", "install", "-y", "--noninteractive", app],
+                                ["flatpak", "uninstall", "-y", "--noninteractive", app]))
     if out:
         return out
     if len(name) < 3:
@@ -181,7 +181,7 @@ def check_flatpak_exact(name: str) -> list[PkgEntry]:
         last = app.split(".")[-1].lower()
         if app.lower() == low or last == low:
             out.append(PkgEntry("FLATPAK", "available", app, ver,
-                                ["flatpak", "install", "-y", app], None))
+                                ["flatpak", "install", "-y", "--noninteractive", app], None))
     return out
 
 def check_flatpak_similar(name: str, limit: int = 5) -> list[PkgEntry]:
@@ -203,11 +203,11 @@ def check_flatpak_similar(name: str, limit: int = 5) -> list[PkgEntry]:
         if app in installed:
             out.append(PkgEntry("FLATPAK", "installed", app,
                                 installed[app],
-                                ["flatpak", "install", "-y", app],
-                                ["flatpak", "uninstall", "-y", app]))
+                                ["flatpak", "install", "-y", "--noninteractive", app],
+                                ["flatpak", "uninstall", "-y", "--noninteractive", app]))
         else:
             out.append(PkgEntry("FLATPAK", "similar", app, ver,
-                                ["flatpak", "install", "-y", app], None))
+                                ["flatpak", "install", "-y", "--noninteractive", app], None))
         if len(out) >= limit:
             break
     return out
