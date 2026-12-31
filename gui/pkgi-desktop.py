@@ -92,11 +92,10 @@ QFrame#card {
 QProgressBar {
     background-color: #2b2d31;
     border: none;
-    border-radius: 4px;
-    height: 6px;
-    text-align: center;
+    border-radius: 1px;
+    height: 2px;
 }
-QProgressBar::chunk { background-color: #4a7dff; border-radius: 4px; }
+QProgressBar::chunk { background-color: #4a7dff; border-radius: 1px; }
 QSplitter::handle { background-color: #2a2c30; }
 QSplitter::handle:vertical { height: 6px; }
 QSplitter::handle:hover { background-color: #4a7dff; }
@@ -223,6 +222,7 @@ class MainWindow(QWidget):
         root.setContentsMargins(18, 18, 18, 18)
         root.setSpacing(12)
 
+        # Подзаголовок (без названия — оно в заголовке окна)
         header = QHBoxLayout()
         subtitle = QLabel("Установка и удаление пакетов: apt · snap · flatpak")
         subtitle.setObjectName("subtitle")
@@ -230,6 +230,7 @@ class MainWindow(QWidget):
         header.addStretch()
         root.addLayout(header)
 
+        # Поиск
         search_row = QHBoxLayout()
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText("Введите имя пакета (например, gimp, telegram)…")
@@ -241,11 +242,25 @@ class MainWindow(QWidget):
         search_row.addWidget(self.btn_search)
         root.addLayout(search_row)
 
+        # Тонкий прогресс-бар в зарезервированном слоте (2 px),
+        # чтобы появление/исчезновение не сдвигало разметку.
+        progress_slot = QWidget()
+        progress_slot.setFixedHeight(2)
+        progress_slot.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        slot_layout = QVBoxLayout(progress_slot)
+        slot_layout.setContentsMargins(0, 0, 0, 0)
+        slot_layout.setSpacing(0)
+
         self.progress = QProgressBar()
         self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(2)
         self.progress.setVisible(False)
-        root.addWidget(self.progress)
+        slot_layout.addWidget(self.progress)
 
+        root.addWidget(progress_slot)
+
+        # «Показать похожие»
         similar_row = QHBoxLayout()
         self.similar_cb = QPushButton("Показать похожие")
         self.similar_cb.setCheckable(True)
@@ -255,6 +270,7 @@ class MainWindow(QWidget):
         similar_row.addStretch()
         root.addLayout(similar_row)
 
+        # Основная область: вертикальный splitter (верх — результаты, низ — лог)
         v_splitter = QSplitter(Qt.Vertical)
         v_splitter.setChildrenCollapsible(False)
         v_splitter.setHandleWidth(6)
@@ -262,6 +278,7 @@ class MainWindow(QWidget):
         h_splitter.setChildrenCollapsible(False)
         h_splitter.setHandleWidth(6)
 
+        # Левая часть: список
         left = QWidget()
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(0, 0, 0, 0)
@@ -275,6 +292,7 @@ class MainWindow(QWidget):
         left_layout.addWidget(self.list_widget, 1)
         h_splitter.addWidget(left)
 
+        # Правая часть: детали
         right = QFrame()
         right.setObjectName("card")
         right_layout = QVBoxLayout(right)
@@ -323,6 +341,7 @@ class MainWindow(QWidget):
         top_layout.addWidget(h_splitter, 1)
         top_widget.setMinimumHeight(180)
 
+        # Нижняя часть: лог
         bottom_widget = QWidget()
         bottom_layout = QVBoxLayout(bottom_widget)
         bottom_layout.setContentsMargins(0, 0, 0, 0)
@@ -441,12 +460,10 @@ class MainWindow(QWidget):
             self.show_similar = False
             self.similar_cb.setChecked(False)
             if self.exact_rows:
-                # Точные есть — похожие не ищем; кнопка активна, если имя >= 3
                 name = self.search_edit.text().strip()
                 self.similar_cb.setEnabled(len(name) >= 3)
                 self.refresh_list()
             else:
-                # Точных нет — сразу ищем похожие
                 self.log.appendPlainText("Точных совпадений нет — ищем похожие…")
                 self._start_worker(self.search_edit.text().strip(), "similar")
         else:
