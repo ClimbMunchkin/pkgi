@@ -1,2 +1,4 @@
 gui/bin/
 __pycache__/
+publish/
+build-deb.sh
